@@ -342,7 +342,7 @@ const withNarrative = async ({ skill, input, result, settings, instructions }) =
  */
 export const draftWithAi = async (id, payload = {}, actor, ctx) => {
     const opportunity = await loadOpportunity(id);
-    const skill = await activeSkillFor(PURPOSE);
+    const [skill, unit] = await Promise.all([activeSkillFor(PURPOSE), BusinessUnit.findByPk(opportunity.businessUnitId, { attributes: ["id", "timezone"] })]);
     if (!skill) throw httpError(409, "No active proposal skill — add one on Admin → AI skills");
     const settings = effectiveSettings(skill);
     const existing = payload.proposalId ? await loadProposal(opportunity, payload.proposalId) : null;
@@ -355,6 +355,7 @@ export const draftWithAi = async (id, payload = {}, actor, ctx) => {
     const drafted = await draftInput({
         skill,
         settings,
+        today: unitDate(unit),
         job: jobBrief(opportunity),
         instructions,
         current: existing ? existing.input : null,

@@ -257,17 +257,17 @@ export const searchCondition = (search) => {
  * The pipeline card's status (prestige-fe helpers/jobStatus.js) as SQL, so the
  * Pipeline's status filter covers every job and not just the page on screen.
  * One status per job, in the card's order of precedence: blocked, re-quote,
- * new, variation, referral, otherwise none. COALESCE keeps every test true or
- * false, so NOT (…) never meets a NULL.
+ * new, variation, otherwise none. COALESCE keeps every test true or false, so
+ * NOT (…) never meets a NULL. A referrer-sourced job has no status of its own
+ * (the card dropped "Referral", Dec 2026), so it counts as none.
  */
 const STATUS_TESTS = {
     blocked: "COALESCE(stage = 2 AND ((estimation_pre_site_inspection_required IS TRUE AND estimation_site_visit_completed IS NOT TRUE) OR estimation_client_info_needed IS TRUE), FALSE)",
     requote: "COALESCE(stage = 2 AND requote_requested_at IS NOT NULL, FALSE)",
     new: "COALESCE(stage = 1 AND salesperson_id IS NULL, FALSE)",
     variation: "COALESCE(variation_pending IS TRUE, FALSE)",
-    referral: "COALESCE(lead_source = 'referrer', FALSE)",
 };
-const STATUS_ORDER = ["blocked", "requote", "new", "variation", "referral"];
+const STATUS_ORDER = ["blocked", "requote", "new", "variation"];
 export const JOB_STATUSES = [...STATUS_ORDER, "none"];
 
 const statusCondition = (status) => {
@@ -291,6 +291,19 @@ const billCondition = (value) => {
     if (flag === "1" || flag === "true") return sequelize.literal(BILL_EXISTS);
     if (flag === "0" || flag === "false") return sequelize.literal(`NOT ${BILL_EXISTS}`);
     throw httpError(400, "hasBill must be 1 or 0");
+};
+
+/**
+ * hasQuote as SQL: whether a quote has been started on the record (a quotes
+ * row — quoteService.createQuote — draft or generated). The Quotes page lists
+ * these: by default the ones still open (maxStage=2), every one when searching.
+ */
+const QUOTE_EXISTS = `EXISTS (SELECT 1 FROM quotes q WHERE q.opportunity_id = "Opportunity"."id")`;
+const quoteCondition = (value) => {
+    const flag = String(value).toLowerCase();
+    if (flag === "1" || flag === "true") return sequelize.literal(QUOTE_EXISTS);
+    if (flag === "0" || flag === "false") return sequelize.literal(`NOT ${QUOTE_EXISTS}`);
+    throw httpError(400, "hasQuote must be 1 or 0");
 };
 
 /**
@@ -324,11 +337,12 @@ const totalsFor = async (where) => {
  * Filters, all optional: stage, minStage / maxStage (inclusive — the Lead
  * Board is 1–5, the Jobs Board 6 on), lifecycle, qualification, ownerId,
  * authorId (who captured it), status (the pipeline card's), hasBill (1 = an
- * electricity bill is uploaded, 0 = none), search.
+ * electricity bill is uploaded, 0 = none), hasQuote (1 = a quote has been
+ * started, 0 = none), search.
  * totals=1 adds the Quotes page's figures across every matching record.
  */
 export const listOpportunities = async (query = {}, actor = null) => {
-    const { businessUnitId, stage, minStage, maxStage, lifecycle, qualification, ownerId, authorId, status, hasBill, search } = query;
+    const { businessUnitId, stage, minStage, maxStage, lifecycle, qualification, ownerId, authorId, status, hasBill, hasQuote, search } = query;
     const where = { businessUnitId: parseId(businessUnitId, "business unit id") };
 
     // A stage somebody cannot read must not reach them as a record, a count or
@@ -362,6 +376,7 @@ export const listOpportunities = async (query = {}, actor = null) => {
         conditions.push({ stage: { [Op.lte]: to } });
     }
     if (hasBill !== undefined && hasBill !== null && hasBill !== "") conditions.push(billCondition(hasBill));
+    if (hasQuote !== undefined && hasQuote !== null && hasQuote !== "") conditions.push(quoteCondition(hasQuote));
     const matching = searchCondition(search);
     if (matching) conditions.push(matching);
     // The board's owner filter: whoever is carrying the record, which is the
@@ -449,10 +464,11 @@ export const qualificationChecklistItems = (o, { billDocument = false, skipBills
     else if (o.needsClientContact && !(Array.isArray(o.contactAttempts) ? o.contactAttempts : []).length)
         missing.push("a logged contact attempt");
     if (isBlank(o.leadType)) missing.push("lead type");
-    if (isBlank(o.customerFirstName) || isBlank(o.customerLastName)) missing.push("customer first and last name");
+    // Only the first name is required since Dec 2026: the last name, phone
+    // and email are optional on the lead form (an email given must still be
+    // valid — the form checks that).
+    if (isBlank(o.customerFirstName)) missing.push("customer first name");
     if (isBlank(o.siteLine1) || isBlank(o.siteSuburb) || isBlank(o.sitePostcode)) missing.push("site address");
-    if (isBlank(o.customerEmail)) missing.push("customer email");
-    if (isBlank(o.customerPhone)) missing.push("customer phone");
     if (isBlank(o.serviceRequirement)) missing.push("job requirement (solar, battery, EV or other)");
     else if (serviceRequirementKeys(o.serviceRequirement).includes("other") && isBlank(o.estimationInput?.serviceRequirementOther))
         missing.push("the job requirement typed in for Other");

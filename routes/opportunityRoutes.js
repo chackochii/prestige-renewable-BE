@@ -112,7 +112,7 @@ router.get("/duplicates", read, requireUnitAccess((req) => req.query.businessUni
 // permission check — and the two unit-addressed routes check the id they name.
 router.use("/:id", requireOpportunityAccess);
 
-router.get("/", read, requireUnitAccess((req) => req.query.businessUnitId), getAll); // ?businessUnitId=&stage=&minStage=&maxStage=&lifecycle=&hasBill=&search=&page=&pageSize=
+router.get("/", read, requireUnitAccess((req) => req.query.businessUnitId), getAll); // ?businessUnitId=&stage=&minStage=&maxStage=&lifecycle=&status=&hasBill=&hasQuote=&search=&totals=&page=&pageSize=
 router.post("/", requirePermission("leads.create"), requireUnitAccess((req) => req.body?.businessUnitId), create); // lead payload + businessUnitId
 router.get("/:id", readAny, getOne);
 router.patch("/:id", write, update); // lead fields, all optional

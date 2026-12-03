@@ -10,6 +10,7 @@ import logger from "../../../utils/logger.js";
 import { parseId } from "../../../utils/ids.js";
 import { pagingOf } from "../../../utils/pagination.js";
 import { assertUnitAccess, canAccessUnit, unitScopeOf } from "../../../utils/unitScope.js";
+import { unitYear2 } from "../../../utils/unitTime.js";
 import { recordActivity, diff } from "../../activity/service/activityService.js";
 import { notify } from "../../notification/service/notificationService.js";
 import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService.js";
@@ -218,8 +219,7 @@ export const getProjectForOpportunity = async (opportunityId, actor) => {
 // ---- Writes ---------------------------------------------------------------
 
 const nextProjectCode = async (unit, transaction) => {
-    const year = String(new Date().getFullYear()).slice(-2);
-    const prefix = `${unit.code}-PRJ-${year}-`;
+    const prefix = `${unit.code}-PRJ-${unitYear2(unit)}-`; // the year where the unit is
     const existing = await Project.findAll({ where: { code: { [Op.like]: `${prefix}%` } }, attributes: ["code"], transaction, raw: true });
     return nextCode(prefix, existing.map((r) => r.code), 4);
 };
