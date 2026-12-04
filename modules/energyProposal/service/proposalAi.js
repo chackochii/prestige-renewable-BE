@@ -20,6 +20,7 @@
 // ABN, the site address and state, the job's energy notes and the settings'
 // products and prices. No personal phone numbers or emails.
 import { generateJson, llmModel } from "../../../utils/llm.js";
+import { unitDate } from "../../../utils/unitTime.js";
 import { skillPromptText } from "../../aiSkill/service/aiSkillService.js";
 
 const nullable = (type, description) => ({ type, nullable: true, ...(description ? { description } : {}) });
@@ -217,10 +218,10 @@ export const billFile = (mimeType, data) => ({ mimeType, data });
  * → { input (raw — cleanInput holds it to shape), openItems, workingNotes, model }
  * job: what the CRM knows (client, site, energy notes); settings: effective.
  */
-export const draftInput = async ({ skill, settings, job, instructions, current, files }) => {
+export const draftInput = async ({ skill, settings, today, job, instructions, current, files }) => {
     const prompt = JSON.stringify(
         {
-            today: new Date().toISOString().slice(0, 10),
+            today: today ?? unitDate(), // the job's unit's date (the default unit zone if not given), never UTC
             JOB: job,
             ESTIMATOR_INSTRUCTIONS: instructions || null,
             CURRENT_PROPOSAL_INPUT: current || null,

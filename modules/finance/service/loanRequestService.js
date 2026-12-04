@@ -11,6 +11,7 @@ import storage from "../../../utils/storage.js";
 import { parseId } from "../../../utils/ids.js";
 import { pagingOf } from "../../../utils/pagination.js";
 import { assertUnitAccess, canAccessUnit, unitScopeOf } from "../../../utils/unitScope.js";
+import { unitYear2 } from "../../../utils/unitTime.js";
 import { userHasPermission } from "../../role/service/roleService.js";
 import { recordActivity, diff } from "../../activity/service/activityService.js";
 import { notify } from "../../notification/service/notificationService.js";
@@ -151,8 +152,7 @@ const LOAN_NUMBERING_LOCK_KEY = 3;
 
 const nextNumber = async (unit, transaction) => {
     await sequelize.query("SELECT pg_advisory_xact_lock(:key, :unitId)", { replacements: { key: LOAN_NUMBERING_LOCK_KEY, unitId: unit.id }, transaction });
-    const year = String(new Date().getFullYear()).slice(-2);
-    const prefix = `${unit.code}-LN-${year}-`;
+    const prefix = `${unit.code}-LN-${unitYear2(unit)}-`; // the year where the unit is
     const existing = await LoanRequest.findAll({ where: { number: { [Op.like]: `${prefix}%` } }, attributes: ["number"], paranoid: false, transaction, raw: true });
     return nextCode(prefix, existing.map((r) => r.number), 4);
 };
@@ -189,7 +189,7 @@ export const createLoanRequest = async (payload = {}, actor, ctx) => {
                 financier: optionalText(payload.financier, "financier", 120),
                 salesRepId,
                 submittedById: actor?.id ?? null,
-                applicationDate: dateOnly(payload.applicationDate, "applicationDate") ?? today(),
+                applicationDate: dateOnly(payload.applicationDate, "applicationDate") ?? today(unit),
                 status: "submitted",
                 notes: optionalLongText(payload.notes, "notes", 5000),
             },

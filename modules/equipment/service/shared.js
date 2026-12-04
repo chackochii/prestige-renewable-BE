@@ -1,5 +1,6 @@
 // Small helpers the equipment, supplier and credit services share.
 import { oneLine, multiLine } from "../../../utils/text.js";
+import { unitDate } from "../../../utils/unitTime.js";
 
 export const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -72,8 +73,12 @@ export const oneOf = (value, options, label) => {
 
 export const round2 = (n) => Math.round(Number(n) * 100) / 100;
 
-/** Today as YYYY-MM-DD. */
-export const today = () => new Date().toISOString().slice(0, 10);
+/**
+ * Today as YYYY-MM-DD where the unit is (a unit or a zone name). Without one
+ * it is the default unit zone, never UTC — at 9 am in Sydney UTC is still on
+ * yesterday, which dated receipts a day early and made payments overdue late.
+ */
+export const today = (unitOrZone) => unitDate(unitOrZone);
 
 /** The next code in a series: prefix + zero-padded number past the highest existing one. */
 export const nextCode = (prefix, existingCodes, width = 3) => {
