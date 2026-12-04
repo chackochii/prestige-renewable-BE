@@ -143,13 +143,16 @@ export const recordInstallation = async (payload = {}, actor, ctx) => {
         if (!installer || installer.status !== "active") throw httpError(400, "installerId must be an active user");
         installerId = installer.id;
     } else installerId = jobSchedule?.assigneeId ?? null;
+    // Undated: today where the unit is, not UTC (still yesterday on a Sydney morning).
+    const installationDate =
+        dateOnly(payload.installationDate, "installationDate") ?? today(await BusinessUnit.findByPk(opportunity.businessUnitId, { attributes: ["id", "timezone"] }));
 
     const row = await Installation.create({
         opportunityId: opportunity.id,
         businessUnitId: opportunity.businessUnitId,
         projectId: project?.id ?? null,
         jobScheduleId: jobSchedule?.id ?? null,
-        installationDate: dateOnly(payload.installationDate, "installationDate") ?? today(),
+        installationDate,
         jobDescription: optionalText(payload.jobDescription, "jobDescription", 2000) ?? jobSchedule?.title ?? null,
         installerId,
         signedQuoteVersionId,

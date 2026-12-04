@@ -26,15 +26,19 @@ const INCLUDE = [
         as: "opportunity",
         attributes: ["id", "number", "stage", "lifecycle", "businessUnitId", "customerLegalName", "customerTradingName", "customerEmail", "customerPhone", "salespersonId", "leadOwnerId", "estimatorId", "operationalCoordinatorId", "deliveryOwnerId"],
     },
-    { model: BusinessUnit, as: "businessUnit", attributes: ["id", "code", "name"] },
+    // timezone: a payment is due, overdue and received on the unit's calendar.
+    { model: BusinessUnit, as: "businessUnit", attributes: ["id", "code", "name", "timezone"] },
     { model: Project, as: "project", attributes: ["id", "code", "status", "paymentType"] },
     { model: User, as: "createdBy", attributes: ["id", "name"] },
 ];
 
 export const receivedOf = (row) => round2((row.receipts ?? []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0));
 
-/** unpaid | partial | paid | overdue | cancelled from the figures (cancelled stays cancelled). */
-export const statusOf = (row, asOf = today()) => {
+/**
+ * unpaid | partial | paid | overdue | cancelled from the figures (cancelled
+ * stays cancelled). Overdue once the unit's own date is past the due date.
+ */
+export const statusOf = (row, asOf = today(row.businessUnit)) => {
     if (row.status === "cancelled") return "cancelled";
     const inc = Number(row.amountInc) || 0;
     const received = receivedOf(row);
@@ -62,7 +66,7 @@ export const presentPayment = (row) => {
         received,
         balance: status === "cancelled" ? 0 : round2(Number(row.amountInc) - received),
         dueAt: row.dueAt ?? null,
-        overdueDays: status === "overdue" ? Math.max(0, Math.round((new Date(today()) - new Date(row.dueAt)) / 86400000)) : 0,
+        overdueDays: status === "overdue" ? Math.max(0, Math.round((new Date(today(row.businessUnit)) - new Date(row.dueAt)) / 86400000)) : 0,
         invoiceNumber: row.invoiceNumber ?? null,
         status,
         receipts: row.receipts ?? [],
@@ -236,7 +240,7 @@ export const addReceipt = async (id, payload = {}, actor, ctx) => {
     const receipt = {
         id: crypto.randomUUID(),
         amount,
-        receivedAt: dateOnly(payload.receivedAt, "receivedAt") ?? today(),
+        receivedAt: dateOnly(payload.receivedAt, "receivedAt") ?? today(row.businessUnit),
         method: isBlank(payload.method) ? null : oneOf(payload.method, RECEIPT_METHODS, "method"),
         reference: optionalText(payload.reference, "reference", 120),
         note: optionalText(payload.note, "note", 500),
@@ -296,12 +300,16 @@ export const paymentStats = async (businessUnitId) => {
 
 /** Daily (SLA watcher): the job's people and finance hear once per payment per day while it is overdue. */
 export const runCustomerPaymentOverdueCheck = async () => {
-    const asOf = today();
-    const rows = await CustomerPayment.findAll({ where: { status: { [Op.ne]: "cancelled" }, dueAt: { [Op.lt]: asOf } }, include: INCLUDE });
+    // Each unit is on its own date, and none is more than a day ahead of UTC,
+    // so this reads every payment that could be overdue anywhere; the status
+    // below (the unit's date) decides which are.
+    const latest = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const rows = await CustomerPayment.findAll({ where: { status: { [Op.ne]: "cancelled" }, dueAt: { [Op.lt]: latest } }, include: INCLUDE });
     let raised = 0;
     for (const row of rows) {
         const p = presentPayment(row);
         if (p.status !== "overdue" || !row.opportunity) continue;
+        const asOf = today(row.businessUnit);
         await refreshStatus(row);
         const { created } = await notify({
             event: "customer_payment.overdue",

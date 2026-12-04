@@ -7,6 +7,7 @@ import db from "../../../models/index.js";
 import { parseId } from "../../../utils/ids.js";
 import { pagingOf } from "../../../utils/pagination.js";
 import { assertUnitAccess, canAccessUnit, unitScopeOf } from "../../../utils/unitScope.js";
+import { unitDate, unitDayStart, unitZone } from "../../../utils/unitTime.js";
 import { SUPER_ROLE_CODE } from "../../role/service/roleService.js";
 import { recordActivity, diff } from "../../activity/service/activityService.js";
 import { notify } from "../../notification/service/notificationService.js";
@@ -20,7 +21,8 @@ const { JobSchedule, Opportunity, Project, BusinessUnit, User, UserBusinessUnit 
 const INCLUDE = [
     { model: Opportunity, as: "opportunity", attributes: ["id", "number", "businessUnitId", "customerLegalName", "customerTradingName", "siteLine1", "siteSuburb", "siteState", "sitePostcode", "salespersonId"] },
     { model: Project, as: "project", attributes: ["id", "code", "status"] },
-    { model: BusinessUnit, as: "businessUnit", attributes: ["id", "code", "name"] },
+    // timezone: the times and dates a job's notices quote are the unit's.
+    { model: BusinessUnit, as: "businessUnit", attributes: ["id", "code", "name", "timezone"] },
     { model: User, as: "assignee", attributes: ["id", "name", "roles"] },
     { model: User, as: "createdBy", attributes: ["id", "name"] },
 ];
@@ -28,7 +30,8 @@ const INCLUDE = [
 const INSTALL_TYPES = ["installation", "electrical", "commissioning"];
 
 const siteOf = (o) => (o ? [o.siteLine1, o.siteSuburb, o.siteState, o.sitePostcode].filter(Boolean).join(", ") : "");
-const whenOf = (date) => new Date(date).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: "Australia/Sydney" });
+/** "20 Nov 2026, 9:00 am" on the unit's clock (the job's own unit, not always Sydney). */
+const whenOf = (date, unit) => new Date(date).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: unitZone(unit) });
 
 export const presentJob = (row) => ({
     id: row.id,
@@ -174,7 +177,7 @@ export const createJob = async (payload = {}, actor, ctx) => {
         await project.update({ installationStatus: "scheduled", status: ["signed", "approvals", "procurement"].includes(project.status) ? "scheduled" : project.status });
 
     const fresh = await loadJob(row.id, actor);
-    const when = whenOf(scheduledStart);
+    const when = whenOf(scheduledStart, fresh.businessUnit);
     if (opportunity)
         await recordSystemEvent(opportunity, `Job scheduled: ${row.title} (${jobType.replace("_", " ")}) for ${when} — ${TEAM_LABELS[team]}${assignee ? `, ${assignee.name}` : ""}.`, actor);
     await recordActivity({
@@ -238,7 +241,7 @@ export const updateJob = async (id, payload = {}, actor, ctx) => {
             await tellTeam(fresh, {
                 event: "job.updated",
                 title: `${fresh.title}: ${changes.status ? fresh.status.replace("_", " ") : rescheduled ? "rescheduled" : "reassigned"}`,
-                body: `${fresh.opportunity ? `${fresh.opportunity.number} · ` : ""}${whenOf(fresh.scheduledStart)}${fresh.assignee ? ` — ${fresh.assignee.name}` : " — unassigned"}${actor?.name ? `, by ${actor.name}` : ""}.`,
+                body: `${fresh.opportunity ? `${fresh.opportunity.number} · ` : ""}${whenOf(fresh.scheduledStart, fresh.businessUnit)}${fresh.assignee ? ` — ${fresh.assignee.name}` : " — unassigned"}${actor?.name ? `, by ${actor.name}` : ""}.`,
                 actor,
             });
     }
@@ -253,7 +256,7 @@ export const setJobStatus = async (id, payload = {}, actor, ctx) => {
     const status = oneOf(payload.status, JOB_STATUSES, "status");
     const note = optionalLongText(payload.note, "note", 2000);
     const row = await loadJob(id, actor);
-    const notes = note ? [row.notes, `${new Date().toISOString().slice(0, 10)} ${actor?.name ?? ""}: ${note}`].filter(Boolean).join("\n").slice(0, 5000) : undefined;
+    const notes = note ? [row.notes, `${unitDate(row.businessUnit)} ${actor?.name ?? ""}: ${note}`].filter(Boolean).join("\n").slice(0, 5000) : undefined;
     const result = await updateJob(id, { status, ...(notes ? { notes } : {}) }, actor, ctx);
     if (row.projectId && INSTALL_TYPES.includes(row.jobType) && ["in_progress", "completed"].includes(status)) {
         const project = await Project.findByPk(row.projectId);
@@ -272,18 +275,22 @@ export const deleteJob = async (id, actor, ctx) => {
     await recordActivity({ actor, ctx, businessUnitId: row.businessUnitId, entityType: "job_schedule", entityId: row.id, entityLabel: row.title, action: "deleted" });
 };
 
-/** Dashboard counts for one unit. */
+/** Dashboard counts for one unit. "Today" and "next 7 days" are the unit's calendar days. */
 export const jobStats = async (businessUnitId) => {
     const now = new Date();
-    const dayStart = new Date(now);
-    dayStart.setHours(0, 0, 0, 0);
-    const dayEnd = new Date(dayStart.getTime() + 86400000);
-    const weekEnd = new Date(dayStart.getTime() + 7 * 86400000);
-    const open = await JobSchedule.findAll({
-        where: { businessUnitId, status: { [Op.in]: ["scheduled", "in_progress"] } },
-        attributes: ["id", "team", "status", "scheduledStart", "scheduledEnd", "assigneeId"],
-        raw: true,
-    });
+    const [unit, open] = await Promise.all([
+        BusinessUnit.findByPk(businessUnitId, { attributes: ["id", "timezone"] }),
+        JobSchedule.findAll({
+            where: { businessUnitId, status: { [Op.in]: ["scheduled", "in_progress"] } },
+            attributes: ["id", "team", "status", "scheduledStart", "scheduledEnd", "assigneeId"],
+            raw: true,
+        }),
+    ]);
+    // Midnight where the unit is — the server's own midnight (setHours) put
+    // Sydney's morning jobs on "yesterday" on a UTC server.
+    const dayStart = unitDayStart(unit, now);
+    const dayEnd = unitDayStart(unit, now, 1);
+    const weekEnd = unitDayStart(unit, now, 7);
     const byTeam = Object.fromEntries(TEAMS.map((t) => [t, 0]));
     let today = 0;
     let next7 = 0;

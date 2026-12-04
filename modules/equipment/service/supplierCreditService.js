@@ -172,20 +172,16 @@ export const recordTransaction = async (id, payload = {}, actor, ctx) => {
     const supplier = await loadSupplier(id);
     const kind = oneOf(payload.kind, TRANSACTION_KINDS, "kind");
     const amount = money(payload.amount, "amount", { min: 0.01 });
-    const transactedAt = dateOnly(payload.transactedAt, "transactedAt") ?? today();
+    const givenDate = dateOnly(payload.transactedAt, "transactedAt");
     let dueAt = dateOnly(payload.dueAt, "dueAt");
-    if (kind === "purchase" && !dueAt) {
-        const due = new Date(transactedAt);
-        due.setUTCDate(due.getUTCDate() + (supplier.paymentTermsDays || 0));
-        dueAt = due.toISOString().slice(0, 10);
-    }
-    if (kind !== "purchase") dueAt = null;
 
     let businessUnitId = null;
+    let unit = null;
     if (!isBlank(payload.businessUnitId)) {
         businessUnitId = parseId(payload.businessUnitId, "businessUnitId");
         if (!canAccessUnit(actor, businessUnitId)) throw httpError(403, "This business unit is outside your assignments");
-        if (!(await BusinessUnit.findByPk(businessUnitId, { attributes: ["id"] }))) throw httpError(400, "Unknown business unit");
+        unit = await BusinessUnit.findByPk(businessUnitId, { attributes: ["id", "timezone"] });
+        if (!unit) throw httpError(400, "Unknown business unit");
     }
     let opportunityId = null;
     if (!isBlank(payload.opportunityId)) {
@@ -200,6 +196,17 @@ export const recordTransaction = async (id, payload = {}, actor, ctx) => {
         if (!po || (opportunityId && po.opportunityId !== opportunityId)) throw httpError(400, "Unknown purchase order for this job");
         purchaseOrderId = po.id;
     }
+
+    // Undated: today where the unit is (the job's, when only the job is named);
+    // a supplier on its own has no unit, so the default unit zone.
+    if (!givenDate && businessUnitId && !unit) unit = await BusinessUnit.findByPk(businessUnitId, { attributes: ["id", "timezone"] });
+    const transactedAt = givenDate ?? today(unit);
+    if (kind === "purchase" && !dueAt) {
+        const due = new Date(transactedAt);
+        due.setUTCDate(due.getUTCDate() + (supplier.paymentTermsDays || 0));
+        dueAt = due.toISOString().slice(0, 10);
+    }
+    if (kind !== "purchase") dueAt = null;
 
     const before = summarise(supplier, await SupplierTransaction.findAll({ where: { supplierId: supplier.id } }));
     const row = await SupplierTransaction.create({
