@@ -4,9 +4,11 @@ import {
     createConnection,
     deleteConnection,
     getConnection,
+    googleAdsConnectionSetup,
     listConnections,
     metaSetup,
     rotateSecret,
+    serviceM8Setup,
     syncConnection,
     testConnection,
     updateConnection,
@@ -19,6 +21,8 @@ export const setup = asyncHandler(async (req, res) => {
         data: {
             webhookUrls: { meta_ads: webhookUrlFor("meta_ads"), google_ads: webhookUrlFor("google_ads") },
             meta: metaSetup(),
+            servicem8: serviceM8Setup(),
+            google_ads: googleAdsConnectionSetup(),
         },
     });
 });

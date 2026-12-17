@@ -37,7 +37,7 @@ const base = {
     // requests queues three of them. Keeping two connections warm and allowing
     // twenty removes both.
     pool: {
-        max: 10,
+        max: 5,
         min: 2,
         idle: 300000, // 5 min — well past a normal gap between requests
         acquire: 30000,

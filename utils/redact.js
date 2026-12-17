@@ -7,7 +7,8 @@
 //
 // Anything that logs a URL should pass it through here first.
 
-const SENSITIVE_PARAMS = ["token", "access_token", "password", "secret", "key", "signature"];
+// code/state: the Google OAuth callback (/api/google-ads/callback) carries a one-time code.
+const SENSITIVE_PARAMS = ["token", "access_token", "password", "secret", "key", "signature", "code", "state"];
 const QUERY_PATTERN = new RegExp(`([?&](?:${SENSITIVE_PARAMS.join("|")})=)[^&\\s]+`, "gi");
 
 // Path segments that are themselves the credential: /site-visits/<token> and

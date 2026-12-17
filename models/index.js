@@ -37,6 +37,7 @@ import defineAuditLog from "../modules/audit/model/auditLog.js";
 import defineNotification from "../modules/notification/model/notification.js";
 import defineDataExport from "../modules/export/model/dataExport.js";
 import defineCampaign from "../modules/campaign/model/campaign.js";
+import defineCampaignDailyMetric from "../modules/campaign/model/campaignDailyMetric.js";
 import defineCollaborationRequest from "../modules/collaboration/model/collaborationRequest.js";
 import defineCollaborationProgress from "../modules/collaboration/model/collaborationProgress.js";
 import defineCollaborationAttachment from "../modules/collaboration/model/collaborationAttachment.js";
@@ -73,6 +74,7 @@ db.AppPage = defineAppPage(sequelize, DataTypes);
 db.BusinessUnitPage = defineBusinessUnitPage(sequelize, DataTypes);
 db.Referrer = defineReferrer(sequelize, DataTypes);
 db.Campaign = defineCampaign(sequelize, DataTypes);
+db.CampaignDailyMetric = defineCampaignDailyMetric(sequelize, DataTypes);
 db.Opportunity = defineOpportunity(sequelize, DataTypes);
 db.OpportunityHistory = defineOpportunityHistory(sequelize, DataTypes);
 db.Quote = defineQuote(sequelize, DataTypes);
@@ -158,6 +160,7 @@ export const {
     BusinessUnitPage,
     Referrer,
     Campaign,
+    CampaignDailyMetric,
     Opportunity,
     OpportunityHistory,
     Quote,

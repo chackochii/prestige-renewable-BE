@@ -100,6 +100,12 @@ const PERMISSIONS = MODULES.flatMap(([prefix, label]) =>
     // Admin → AI skills: the proposal skill's text, reference files and
     // calculator settings (migration 20261115000001).
     ["skills.manage", "Manage AI skills (proposal calculator and its settings)", "System Administration"],
+    // Marketing (migration 20261206000001): campaigns, their approval and
+    // performance. No "create" — campaigns arrive from the Google Ads sync.
+    ["marketing.read", "View Marketing", "Marketing"],
+    ["marketing.update", "Update Marketing", "Marketing"],
+    ["marketing.delete", "Delete Marketing", "Marketing"],
+    ["marketing.approve", "Approve Marketing", "Marketing"],
 ]);
 
 const ALL = PERMISSIONS.map(([code]) => code);
@@ -121,6 +127,7 @@ const GRANTS = {
         ...of("warranty", "read", "approve"),
         ...of("admin", "read", "approve"),
         ...of("dashboards", "read"),
+        ...of("marketing", "read", "approve"),
         "admin.export",
         "pricing.cost.read", "equipment.update", "suppliers.credit.manage",
         ...of("loans", "read", "update", "delete"),
@@ -136,6 +143,7 @@ const GRANTS = {
         ...of("warranty", "read"),
         ...of("admin", "read"),
         ...of("dashboards", "read"),
+        ...of("marketing", "read", "update", "delete", "approve"),
         "pricing.cost.read", "equipment.update", "suppliers.credit.manage",
         ...of("loans", "create", "read", "update"),
         "quotes.approve", "activity.read",

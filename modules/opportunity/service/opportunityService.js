@@ -24,7 +24,7 @@ import { unitYear2 } from "../../../utils/unitTime.js";
 import { assertMayChangeSalesperson, duplicateMode, findDuplicateLeads, recordAssignment } from "./leadAssignmentService.js";
 import { diff, recordActivity } from "../../activity/service/activityService.js";
 
-const { Opportunity, BusinessUnit, Referrer, User, Document, sequelize } = db;
+const { Opportunity, BusinessUnit, Referrer, User, Document, Campaign, sequelize } = db;
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -47,6 +47,8 @@ const LEAD_FIELDS = [
     "estimatedValue", "nextAction", "nextActionDueAt",
     "energyAnnualKwh", "energyHasBills", "energyNotes",
     "leadSource", "leadSourceDetails", "referrerId", "referrerName", "involvementTier", "leadType",
+    // The marketing campaign the lead is attributed to (see resolveCampaignId).
+    "campaignId",
     "needsClientContact", "contactAttempts",
     "hasOwnerDiscount", "ownerDiscountName", "ownerDiscountAmount",
     "needsClientVisit", "clientVisitReason", "customFields", "notPotentialReason",
@@ -169,6 +171,24 @@ const assertUserExists = async (id, label) => {
 // source must not carry referrer attribution. The referrer is a registered
 // one (referrerId) or a name typed in (referrerName); a typed name that is a
 // registered referrer's organisation is linked to it, as the form does.
+/**
+ * The marketing campaign a lead is attributed to, by hand: one of the unit's,
+ * and approved — a brief still in draft, waiting or rejected is not a lead
+ * source yet. The campaign a lead already carries stays valid once closed.
+ * Ad-platform leads are attributed on conversion (inbound.campaignId) instead.
+ * "" / null → null.
+ */
+const resolveCampaignId = async (value, businessUnitId, currentId = null) => {
+    if (value === null || value === "" || value === undefined) return null;
+    const id = parseId(value, "campaign id");
+    if (currentId && Number(currentId) === id) return id;
+    const campaign = await Campaign.findByPk(id, { attributes: ["id", "businessUnitId", "status", "name"] });
+    if (!campaign || campaign.businessUnitId !== Number(businessUnitId)) throw httpError(400, "Unknown campaign for this business unit");
+    if (campaign.status !== "approved")
+        throw httpError(400, `"${campaign.name}" is not an approved campaign — only approved campaigns can be a lead's source`);
+    return id;
+};
+
 const normalizeSource = async (fields) => {
     if (fields.leadSource !== undefined && !MANUAL_LEAD_SOURCES.includes(fields.leadSource))
         throw httpError(400, `leadSource must be one of: ${MANUAL_LEAD_SOURCES.join(", ")}`);
@@ -413,6 +433,7 @@ export const getOpportunity = async (id) => {
     const opportunity = await Opportunity.findByPk(parseId(id, "opportunity id"), {
         include: [
             { model: Referrer, as: "referrer", attributes: ["id", "organisation"] },
+            { model: Campaign, as: "campaign", attributes: ["id", "name", "status", "platform"] },
             { model: User, as: "leadOwner", attributes: ["id", "name"] },
             { model: User, as: "estimator", attributes: ["id", "name"] },
             { model: User, as: "salesperson", attributes: ["id", "name"] },
@@ -542,12 +563,14 @@ export const createLead = async (payload = {}, actor, { findDuplicate = null, in
     assertQualificationConsistent(fields);
     if (inbound) {
         fields.leadSource = inbound.source;
+        fields.campaignId = inbound.campaignId ?? null;
         fields.referrerId = null;
         fields.referrerName = null;
         fields.involvementTier = null;
     } else {
         fields.leadSource = fields.leadSource ?? "inbound";
         await normalizeSource(fields);
+        if (fields.campaignId !== undefined) fields.campaignId = await resolveCampaignId(fields.campaignId, unit.id);
     }
     fields.estimatorId = await assertUserExists(fields.estimatorId, "estimator");
     fields.salespersonId = await assertUserExists(fields.salespersonId, "salesperson");
@@ -646,6 +669,8 @@ export const updateLead = async (id, payload = {}, actor, ctx = null) => {
         }
         await normalizeSource(fields);
     }
+    if (fields.campaignId !== undefined)
+        fields.campaignId = await resolveCampaignId(fields.campaignId, opportunity.businessUnitId, opportunity.campaignId);
     if (fields.qualification === "qualified" && opportunity.qualification !== "qualified")
         await assertCanQualify({ ...opportunity.get({ plain: true }), ...fields });
     assertQualificationConsistent(fields);

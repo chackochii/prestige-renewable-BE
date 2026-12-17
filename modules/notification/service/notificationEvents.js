@@ -17,6 +17,9 @@ export const NOTIFICATION_EVENTS = {
     "lead.captured": { label: "New lead captured", priority: "medium" },
     // An ad-platform lead landed in the inbox (modules/lead/service/inboundLeadService).
     "lead.inbound": { label: "New ad lead waiting in the inbox", priority: "medium" },
+    // Marketing campaign briefs (modules/campaign): sent for approval, and the decision back to the owner.
+    "marketing.campaign.submitted": { label: "Campaign brief waiting for approval", priority: "medium" },
+    "marketing.campaign.decided": { label: "Campaign brief approved or rejected", priority: "medium" },
     "estimation.on_hold": { label: "Estimation sent back to sales", priority: "high" },
     "estimation.site_visit": { label: "Pre-site inspection needed", priority: "medium" },
     "lead.changed": { label: "Lead details changed after handover", priority: "high" },

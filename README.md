@@ -55,12 +55,25 @@ SEED_SUPERADMIN_PASSWORD=ChangeMe@xml
 # Days without a full Excel backup before admins are reminded (0 disables; runs in the SLA pass)
 # BACKUP_REMINDER_DAYS=7
 
-# Automated lead capture (Meta / Google Ads webhooks) — see "Automated lead capture"
+# Automated lead capture (Meta / Google Ads webhooks, ServiceM8 online booking) — see "Automated lead capture"
 # META_APP_SECRET=                 # Meta app → Settings → Basic → App secret; signs every delivery
 # META_WEBHOOK_VERIFY_TOKEN=       # any string you choose; typed into the Meta webhook subscription
 # META_GRAPH_VERSION=v26.0
-# INTEGRATION_SECRET_KEY=          # 64 hex chars (openssl rand -hex 32); seals Page tokens at rest
+# INTEGRATION_SECRET_KEY=          # 64 hex chars (openssl rand -hex 32); seals Page tokens and ServiceM8 API keys at rest
 # LEAD_SYNC_INTERVAL_MINUTES=60    # Meta poll as a safety net for missed webhooks (0 disables)
+# SERVICEM8_SYNC_INTERVAL_MINUTES=5  # how often each ServiceM8 inbox is checked for new bookings (0 disables)
+# SERVICEM8_API_KEY=               # used by any ServiceM8 connection saved without a key of its own
+
+# Google Ads sign-in (Marketing → Google Ads): campaign spend for the marketing module, lead form submissions pulled by the API
+# GOOGLE_CLIENT_ID=                # OAuth client ("Web application") — Google Cloud → APIs & Services → Credentials
+# GOOGLE_CLIENT_SECRET=
+# GOOGLE_REDIRECT_URI=http://localhost:8000/api/google-ads/callback   # registered on the OAuth client, exactly
+# GOOGLE_ADS_DEVELOPER_TOKEN=      # Google Ads manager account → Tools → API Center; every Ads API call needs it
+# GOOGLE_ADS_CUSTOMER_ID=          # the account a connection reports on until one is chosen (10 digits)
+# GOOGLE_ADS_LOGIN_CUSTOMER_ID=    # the manager (MCC) account it is reached through, if it is
+# GOOGLE_ADS_API_VERSION=v26       # each major version lives about a year (v22 was switched off Oct 2026)
+# GOOGLE_ADS_SYNC_INTERVAL_MINUTES=30  # lead form + spend pull for signed-in connections (0 disables)
+# FRONTEND_URL=http://localhost:3000   # where Google sign-in sends the browser back (also proposal links)
 
 # Uploaded documents — DigitalOcean Spaces (required; the server won't start without them)
 DO_SPACES_ENDPOINT=https://syd1.digitaloceanspaces.com
@@ -89,6 +102,14 @@ DO_SPACES_SECRET=
 | `META_GRAPH_VERSION` | no | Graph API version for lead fetches (default `v26.0`, what Meta's lead-ads docs use as of Nov 2026) |
 | `INTEGRATION_SECRET_KEY` | recommended | 32-byte key (hex or base64) that encrypts Page access tokens in `integration_connections.credentials`; unset = stored in clear, warned once |
 | `LEAD_SYNC_INTERVAL_MINUTES` | no | How often every active Meta connection is polled for leads the webhook missed (default 60; 0 disables) |
+| `SERVICEM8_SYNC_INTERVAL_MINUTES` | no | How often every active ServiceM8 connection's inbox is checked for new online bookings (default 5; 0 disables). This is how bookings arrive; ServiceM8's callback only triggers the same check early, and needs `BACKEND_URL` to be a public https address |
+| `SERVICEM8_API_KEY` | no | ServiceM8 API key used by any ServiceM8 connection saved without one of its own (the connection's own key wins) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | for Google Ads sign-in | The OAuth client the Marketing page signs a Google Ads connection in with. The redirect URI is `<api>/api/google-ads/callback` and must be registered on the client exactly |
+| `GOOGLE_ADS_DEVELOPER_TOKEN` | for Google Ads reporting | Sent on every Google Ads API call; without it sign-in works but no spend or lead form submission can be read. Test-account access until Google approves the token for production |
+| `GOOGLE_ADS_CUSTOMER_ID` / `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | no | The ad account a connection reports on until one is chosen on the Marketing page, and the manager account it is reached through |
+| `GOOGLE_ADS_API_VERSION` | no (default `v26`) | Google Ads API version in the request path |
+| `GOOGLE_ADS_SYNC_INTERVAL_MINUTES` | no (default 30) | How often every Google Ads connection signed in to Google is pulled: lead form submissions into the inbox, then campaign spend (0 disables) |
+| `FRONTEND_URL` | no (default `http://localhost:3000`) | Where the Google sign-in sends the browser back to. Never taken from the request, so the one-time code only reaches this frontend |
 | `SLA_CHECK_INTERVAL_MINUTES` | no (default 1440 — once a day) | How often to look for records past their stage SLA and notify whoever is assigned; `0` turns the check off |
 | `BACKUP_REMINDER_DAYS` | no (default 7) | Days a business unit can go without a full Excel backup before everyone holding `admin.export` is reminded. Checked in the same daily pass, so `SLA_CHECK_INTERVAL_MINUTES=0` stops it too; `0` turns it off |
 | `LOG_TO_FILES` | no (default on) | `false` stops writing `logs/*.log` — use it when the platform collects stdout. Production always logs JSON to stdout |
@@ -468,29 +489,30 @@ Only these fields are accepted. Everything else in the body is ignored, so a cal
 
 **Behind a reverse proxy**, set `app.set("trust proxy", 1)` in `app.js` so the limiter keys on the real client IP rather than the proxy's. The limiter is per process: with several nodes, put a shared limiter in front.
 
-## Automated lead capture (Meta & Google Ads)
+## Automated lead capture (Meta, Google Ads & ServiceM8)
 
-Leads from Facebook/Instagram lead ads and Google Ads lead forms arrive on their own and wait in the **lead inbox** (`/leads/inbox` in prestige-fe) until sales converts or rejects them. Code: `modules/lead/` (models from migration `20260827000001`, the webhook layer from `20261103000001`).
+Leads from Facebook/Instagram lead ads, Google Ads lead forms and the ServiceM8 online booking form arrive on their own and wait in the **lead inbox** (`/leads/inbox` in prestige-fe) until sales converts or rejects them. Code: `modules/lead/` (models from migration `20260827000001`, the webhook layer from `20261103000001`; ServiceM8 needs no migration).
 
-**Connections** (`integration_connections`, Administration → Lead connections, `admin.*`) tie one ad account to ONE business unit — leads inherit it. Meta: `externalAccountId` is the Facebook Page id and `credentials.pageAccessToken` a Page token (sealed with `INTEGRATION_SECRET_KEY`, returned only as `••••1234`). Google: the API makes a 48-character `webhookSecret`, which is the key the admin pastes into the lead form asset. `config.fieldMap` steers how a form's questions land on the lead (`{ "which_suburb": "suburb" }`; columns: name, firstName, lastName, email, phone, company, street, suburb, state, postcode, message, ignore); `autoConvert` skips the inbox.
+**Connections** (`integration_connections`, Administration → Lead connections, `admin.*`) tie one ad account to ONE business unit — leads inherit it. Meta: `externalAccountId` is the Facebook Page id and `credentials.pageAccessToken` a Page token (sealed with `INTEGRATION_SECRET_KEY`, returned only as `••••1234`). Google: the API makes a 48-character `webhookSecret`, which is the key the admin pastes into the lead form asset. ServiceM8: `credentials.apiKey` is an API key from the ServiceM8 account (sealed and masked like the Meta token), `externalAccountId` the account uuid for reference (the `strVendorUUID` in the booking link), `config.messageTypes` the inbox message types filed as leads (default `["online_booking"]`), and `webhookSecret` the key in the connection's callback address. `config.fieldMap` steers how a form's questions land on the lead (`{ "which_suburb": "suburb" }`; columns: name, firstName, lastName, email, phone, company, street, suburb, state, postcode, message, ignore); `autoConvert` skips the inbox.
 
 | Method | Route | Auth | Notes |
 |---|---|---|---|
 | `GET` | `/api/webhooks/meta` | Meta verify token | Subscription handshake: answers `hub.challenge` when `hub.verify_token` = `META_WEBHOOK_VERIFY_TOKEN` |
 | `POST` | `/api/webhooks/meta` | `X-Hub-Signature-256` over the raw body with `META_APP_SECRET` | `{ object: "page", entry: [{ changes: [{ field: "leadgen", value: { leadgen_id, page_id, form_id, … } }] }] }`. The page id finds the active Meta connection; the answers are fetched from the Graph API with its token. A fetch failure (expired token) still files the lead as a **stub** with `fetchError`, answered 200 so Meta does not retry; "refresh" fetches again. Unknown pages are logged and acknowledged |
 | `POST` | `/api/webhooks/google-ads` | `google_key` in the body | The whole lead: `{ lead_id, google_key, user_column_data: [{ column_id, column_name, string_value }], campaign_id, adgroup_id, creative_id, form_id, is_test }`. The key finds the connection (403 if none, or switched off); `is_test` leads are filed and flagged |
+| `GET` / `POST` | `/api/webhooks/servicem8?key=` | the connection's key in the address | `mode=subscribe&challenge=…` (form fields or query) → the challenge as `text/plain`. Anything else → `{ received: true }` and a poll of that connection once the answer is sent. ServiceM8 does not sign deliveries, so the body is never read for lead data. A key nobody holds → 410, which makes ServiceM8 drop the subscription. `key` is redacted from the request log |
 | `GET` | `/api/inbound-leads` | `leads.read` | `?businessUnitId=&status=pending\|converted\|rejected&source=&search=&page=&pageSize=` → rows + `counts` per status, newest first |
 | `GET` | `/api/inbound-leads/:id` | `leads.read` | the lead with its answers (`extras`, raw `payload`) and `matches`: opportunities in the unit already holding its email/phone |
 | `POST` | `/api/inbound-leads/:id/convert` | `leads.create` | `{ overrides?: { …lead fields } }` → `{ lead, opportunity }`: a stage-1 opportunity via `createLead` with `leadSource` = the platform, `inboundLeadId` set, `leadSourceDetails` "Meta Ads · campaign · form", the message in `notes`; a system history entry and the business-owner notification follow. 409 when already converted |
 | `POST` | `/api/inbound-leads/:id/reject` | `leads.update` | `{ reason? }`; 409 for a converted lead |
 | `POST` | `/api/inbound-leads/:id/reopen` | `leads.update` | rejected → pending |
-| `POST` | `/api/inbound-leads/:id/refresh` | `leads.update` | Meta only: fetch the answers again |
-| `GET` | `/api/integrations/setup` | `admin.read` | `{ webhookUrls, meta: { appSecretSet, verifyToken, tokensSealed } }` |
-| `GET` / `POST` | `/api/integrations/connections` | `admin.read` / `admin.create` | `?businessUnitId=` → `[connection]` (with `leadCount`) · `{ businessUnitId, platform: meta_ads\|google_ads, name, externalAccountId?, credentials?: { pageAccessToken }, config?: { fieldMap }, autoConvert?, isActive? }` |
-| `GET` / `PATCH` / `DELETE` | `/api/integrations/connections/:id` | `admin.read` / `admin.update` / `admin.delete` | PATCH takes any field above; a blank token keeps the stored one. Deleting keeps the leads (`connection_id` → null) |
-| `POST` | `/api/integrations/connections/:id/rotate-secret` | `admin.update` | Google: a new key, the old one stops at once |
-| `POST` | `/api/integrations/connections/:id/test` | `admin.update` | Meta: `{ ok, page, forms, subscription }` — reads the page and forms with the stored token and subscribes the page to the leadgen webhook · Google: `{ ok, webhookUrl, hint }` |
-| `POST` | `/api/integrations/connections/:id/sync` | `admin.update` | Meta: pulls every form's leads since the last poll (30 days on the first run) → `{ forms, fetched, created, converted }` |
+| `POST` | `/api/inbound-leads/:id/refresh` | `leads.update` | Meta: fetch the answers again · ServiceM8: read the inbox message again, and the job it became (contact, geocoded address) |
+| `GET` | `/api/integrations/setup` | `admin.read` | `{ webhookUrls, meta: { appSecretSet, verifyToken, tokensSealed }, servicem8: { pollMinutes, callbacksReachable, tokensSealed } }` |
+| `GET` / `POST` | `/api/integrations/connections` | `admin.read` / `admin.create` | `?businessUnitId=` → `[connection]` (with `leadCount`) · `{ businessUnitId, platform: meta_ads\|google_ads\|servicem8, name, externalAccountId?, credentials?: { pageAccessToken } \| { apiKey }, config?: { fieldMap, messageTypes? }, autoConvert?, isActive? }` |
+| `GET` / `PATCH` / `DELETE` | `/api/integrations/connections/:id` | `admin.read` / `admin.update` / `admin.delete` | PATCH takes any field above; a blank token or key keeps the stored one. Deleting keeps the leads (`connection_id` → null) |
+| `POST` | `/api/integrations/connections/:id/rotate-secret` | `admin.update` | Google: a new key · ServiceM8: a new callback address (run Test again to re-subscribe); the old one stops at once |
+| `POST` | `/api/integrations/connections/:id/test` | `admin.update` | Meta: `{ ok, page, forms, subscription }` — reads the page and forms with the stored token and subscribes the page to the leadgen webhook · Google: `{ ok, webhookUrl, hint }` · ServiceM8: `{ ok, inboxTotal, typesSeen, messageTypes, recent: [{ uuid, messageType, from, subject, timestamp, convertedToJobUuid, filed }], subscription }` — reads the inbox with the key, shows which messages would be filed, and (from a public https `BACKEND_URL`) subscribes the callback to `inbox.message_received` |
+| `POST` | `/api/integrations/connections/:id/sync` | `admin.update` | Meta: pulls every form's leads since the last poll (30 days on the first run) → `{ forms, fetched, created, converted }` · ServiceM8: files the inbox's bookings since the last poll (30 days on the first run) → `{ scanned, fetched, created, converted, updated }` |
 
 Rules that apply to every lead, whichever way it came in (`inboundLeadService.ingestLead`):
 
@@ -498,13 +520,61 @@ Rules that apply to every lead, whichever way it came in (`inboundLeadService.in
 - **Duplicates are kept and flagged**: a lead with the same email, or the same last nine phone digits, as an earlier inbox lead in the unit gets `duplicateOfId`; the reviewer decides.
 - **Nothing is lost**: the raw platform object stays in `payload.raw`; answers that map to no column ("What is your roof type?") are written into `message` as `Label: answer` lines and kept in `payload.normalized.extras`.
 - **Who hears**: the unit's Sales & Marketing Managers and Business Owners get `lead.inbound` (deduped per lead); conversion raises the usual `lead.captured`.
-- **Poll**: `LEAD_SYNC_INTERVAL_MINUTES` runs `syncConnection` for every active Meta connection (`leadSyncWatcher.js`); errors land on `integration_connections.last_error` and the connections screen.
+- **Poll**: `LEAD_SYNC_INTERVAL_MINUTES` runs `syncConnection` for every active Meta connection and `SERVICEM8_SYNC_INTERVAL_MINUTES` for every active ServiceM8 connection, and `GOOGLE_ADS_SYNC_INTERVAL_MINUTES` for every Google Ads connection signed in to Google — lead form submissions, then campaign spend (`leadSyncWatcher.js`); errors land on `integration_connections.last_error` and the connections screen.
 - **Unit scoping** is as for opportunities: lists name their unit (403 outside the caller's), `/:id` routes answer 404 outside it.
 
 Setting the platforms up:
 
 1. **Meta** — in the Meta app (Business type): add the *Webhooks* product, subscribe the **Page** object to the `leadgen` field with callback `https://<api>/api/webhooks/meta` and the verify token from `.env`; put the app secret in `META_APP_SECRET`. Make a System User in Business Manager with access to the Page, generate a token with `leads_retrieval`, `pages_show_list`, `pages_manage_metadata` (and `ads_read` if campaign names are wanted), and create the connection with the Page id and that token. Press **Test** on the connection: it checks the token against the page, lists the lead forms and subscribes the page to the app's `leadgen` webhook (`POST /{page_id}/subscribed_apps`, which needs `pages_manage_metadata`). Then use Meta's *Lead Ads Testing Tool* to send a test lead.
-2. **Google Ads** — on the lead form asset, open *Lead delivery option → Webhook integration*, paste the webhook URL and the connection's key, and press *Send test data*: the lead appears in the inbox marked **Test**.
+2. **Google Ads** — on the lead form asset, open *Lead delivery option → Webhook integration*, paste the webhook URL and the connection's key, and press *Send test data*: the lead appears in the inbox marked **Test**. To also *pull* submissions (the only way while the API runs on localhost, which Google cannot reach) and to read campaign spend, sign the connection in to Google from **Marketing → Google Ads → Sign in with Google** (see "Marketing" below). Pulled and pushed copies of one submission are told apart by the click id (`gclid`), so both paths can stay on.
+3. **ServiceM8** — in the ServiceM8 account behind the booking form, make an API key (*Settings → API Keys*) and create the connection with it — or put it in `SERVICEM8_API_KEY` and leave the connection's key blank (and, for reference, the `strVendorUUID` from the booking link). Press **Test**: it reads the inbox with the key, lists the newest messages and their types, says which would be filed, and — when `BACKEND_URL` is a public https address — subscribes the connection's callback to `inbox.message_received` so a booking is picked up within seconds. Without that, bookings arrive with the next poll (`SERVICEM8_SYNC_INTERVAL_MINUTES`, default 5). Submit a test booking through the form: it should appear in the inbox as a ServiceM8 lead. If Test shows bookings under another message type, add it to the connection's *Inbox messages to file*.
+
+### How a ServiceM8 booking becomes a lead
+
+The booking form is hosted by ServiceM8, so its submissions are read from the ServiceM8 API (`serviceM8Api.js`), not received directly:
+
+- Each submission is an **inbox message** (`GET /api_1.0/inboxmessage.json`) with `message_type: "online_booking"`. Its `uuid` is the lead's `externalLeadId`; `from_name` / `from_email` and the message text give the contact; `subject` is shown as the form.
+- The answers come from `message_html` (`platformLeads.parseBookingHtml`), checked against live bookings in Dec 2026: `message_text` has **no** `Question: answer` lines. The HTML is a table — *Company Name*, *Contact Name*, *Email*, *Phone*, *Address* rows — and a *Service* row whose cell holds the form option chosen (e.g. *Home Owners - Solar & Battery Enquiry (Government Rebate Eligibility)*, used as the lead's form name) then each question and its answer, blocks separated by blank lines. The contact rows map onto the lead's columns; every other answer is kept as `Question: answer` in the message. A message without that table falls back to reading `Question: answer` lines from the text. An Australian address is split into street, suburb, state and postcode; lines that are not answers stay as free text; a repeated email or phone is kept once.
+- When the message has become a **job** (`converted_to_job_uuid` — ServiceM8 booked it, or staff converted it), the job (`GET /api_1.0/job/{uuid}.json`) and its contact (`jobcontact.json`) are read too: the job contact's phone and email, and the geocoded job address, take precedence. A link to the job card is added to the message. A lead filed before its job existed is refreshed by the next poll once the job appears (within a day of the booking), or by **Refresh from ServiceM8** in the inbox.
+- The poll reads the inbox newest first and stops at the last poll minus a day (inbox timestamps state no timezone). Messages already filed cost no further calls. ServiceM8 allows 180 calls a minute and 20,000 a day per account; a quiet inbox costs one call per poll.
+- On the external-company booking option, *Your Name / Your Company Name / Your Contact number* describe the installer who sent the job, not the customer. They are kept in the message, and the customer from the contact section is the lead.
+
+> Checked against the live inbox (Dec 2026): bookings arrive as `online_booking` inbox messages, both already converted to jobs, and the layout above is what the form sends. Whether a *timed* booking (the external-company option) also lands in the inbox is still unconfirmed — if one goes missing, Test lists the message types the inbox holds.
+
+## Marketing (campaigns)
+
+Campaigns, their approval, and what each campaign produced against what it spent — the **Marketing** page in prestige-fe. Campaigns are not created by hand: the Google Ads sync makes a draft for every campaign in the account, and its brief is filled in there before it is sent for approval. Code: `modules/campaign/` (migration `20261206000001`), Google sign-in in `modules/lead/service/googleAdsAuthService.js`.
+
+- **Workflow**: `draft` → `submitted` (sent for approval; the unit's `marketing.approve` holders are told, `marketing.campaign.submitted`) → `approved` | `rejected` (with a reason; the owner is told, `marketing.campaign.decided`). A rejected brief is edited and sent again; an approved campaign is `closed` when it ends (and can be reopened). The person who sent a brief cannot decide it (ADM excepted). Sending needs an objective, a budget and a start date.
+- **What can change**: a draft or rejected brief, everything; a submitted one, nothing; an approved one, its spend, end date and ad-platform link; a closed one, its final spend.
+- **Lead source**: only an **approved** campaign can be picked as a lead's campaign (`campaignId` on `POST/PATCH /api/opportunities`, the lead form's *Campaign* picker). A lead keeps a campaign it already has once that closes. Ad-platform leads attribute themselves when converted from the inbox: the brief linked to the same platform campaign id in the same unit, whatever its state — the page flags a campaign that is live in Google Ads without approval.
+- **Figures** (per campaign and in total): leads = opportunities attributed; qualified; won = at approvals or beyond, or won / closed (the Quotes page's "accepted"), and their accepted value; pipeline = the open ones' value; ad-platform leads still in the inbox; cost per lead, cost per win, return on spend = (won value − spend) / spend, budget used. Spend is typed in for a manual campaign and summed from `campaign_daily_metrics` for a synced Google Ads one.
+- **Google Ads sync** (`campaignSyncService.js`, *Sync now* and every `GOOGLE_ADS_SYNC_INTERVAL_MINUTES`): every campaign in the account that is not removed gets a brief — the one linked to it, or a new **draft** named after it; its cost, impressions, clicks and conversions per day (30 days the first time, 7 after) are written to `campaign_daily_metrics` and summed onto the brief; leads converted from its ads before the link are attributed. The same pass pulls the account's lead form submissions into the lead inbox.
+- **Permissions**: `marketing.read/update/delete/approve` — SMM all four, BO read + approve by default. There is no create: campaigns are not made by hand. The page itself is `page.marketing.view` (and must be enabled for the unit on the pages screen).
+
+Connecting Google Ads (once per unit):
+
+1. In Google Cloud, the OAuth client (*Web application*) needs `GOOGLE_REDIRECT_URI` — `http://localhost:8000/api/google-ads/callback` locally, `https://<api>/api/google-ads/callback` in production — under *Authorised redirect URIs*. The Google Ads API must be enabled on the project, and while the consent screen is in *Testing*, the Google user signing in must be listed as a test user.
+2. Put the developer token in `GOOGLE_ADS_DEVELOPER_TOKEN` (Google Ads manager account → *Tools → API Center*). Without it sign-in works, but every report answers "not set".
+3. On **Marketing → Google Ads**, press **Sign in with Google**. The unit's Google Ads connection is used — or made, with a webhook key, if it has none. Google sends the browser back to the page, which finishes the sign-in; the refresh token is stored sealed (`INTEGRATION_SECRET_KEY`).
+4. **Choose account** if it is not `GOOGLE_ADS_CUSTOMER_ID` (accounts under a manager are listed with it), then **Sync now**.
+
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| `GET` | `/api/marketing/campaigns` | `marketing.read` | `?businessUnitId=&status=&platform=&search=` → `data: [campaign]`, `counts` (per status, whole unit), `totals` |
+| `GET` | `/api/marketing/campaigns/options` | `marketing.read` or `leads.create` / `leads.update` | `?businessUnitId=` → the approved campaigns, for the lead form |
+| `GET` | `/api/marketing/campaigns/:id` | `marketing.read` | + `daily` (90 days) and the 20 newest `leads` |
+| `PATCH` | `/api/marketing/campaigns/:id` | `marketing.update` | brief fields, as the status allows (409 otherwise) |
+| `DELETE` | `/api/marketing/campaigns/:id` | `marketing.delete` | draft / rejected, no leads attributed |
+| `POST` | `/api/marketing/campaigns/:id/submit` · `/close` · `/reopen` | `marketing.update` | workflow steps |
+| `POST` | `/api/marketing/campaigns/:id/approve` · `/reject` | `marketing.approve` | reject takes `{ reason }`; never your own submission |
+| `POST` | `/api/marketing/google-ads/sync` | `marketing.update` | `{ businessUnitId, days? }` → per connection `{ campaigns, leads, error }` |
+| `GET` | `/api/google-ads/status` | `marketing.read` or `admin.read` | `?businessUnitId=` → `{ setup, connections }` (no webhook keys) |
+| `POST` | `/api/google-ads/authorize` | `marketing.update` or `admin.update` | `{ businessUnitId, connectionId?, returnPath? }` → `{ url }` (Google's consent page) |
+| `GET` | `/api/google-ads/callback` | none (Google redirects here) | stores nothing; sends the browser to `FRONTEND_URL` + the page with `googleAdsCode` & `googleAdsState` |
+| `POST` | `/api/google-ads/complete` | `marketing.update` or `admin.update` | `{ code, state }` — only the person who started may finish → `{ connection, accountError }` |
+| `GET` / `PUT` | `/api/google-ads/connections/:id/accounts` · `/account` | `marketing.update` or `admin.update` | the ad accounts the Google user can open · `{ customerId, loginCustomerId? }` |
+| `DELETE` | `/api/google-ads/connections/:id/authorization` | `marketing.update` or `admin.update` | forgets the sign-in (and revokes it at Google unless another connection uses the same Google user) |
 
 ## Estimation (stage 2) & quote builder API
 

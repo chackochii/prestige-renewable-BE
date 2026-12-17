@@ -86,7 +86,7 @@ export default (sequelize, DataTypes) => {
                 allowNull: false,
                 defaultValue: "internal",
                 validate: {
-                    isIn: [["internal", "inbound", "referrer", "google_ads", "meta_ads", "linkedin_ads", "servicem8"]],
+                    isIn: [["internal", "inbound", "referrer", "google_ads", "meta_ads", "servicem8"]],
                 },
             },
             // The inbound_leads row this opportunity was converted from —

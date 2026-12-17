@@ -4,6 +4,13 @@
   "description": "Prestige Business Units — Sales & Delivery backend",
   "main": "server.js",
   "type": "module",
+  "nodemonConfig": {
+    "watch": [
+      ".",
+      ".env"
+    ],
+    "ext": "js,mjs,cjs,json"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
