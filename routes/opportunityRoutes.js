@@ -154,23 +154,21 @@ router.post("/:id/approvals/reopen", requireAnyPermission("approvals.read", "app
 router.post("/:id/approvals/:type/resolve", requirePermission("approvals.update"), approvals.resolve); // { option, reason, newKey?, newLabel?, lostReason?, changes? }
 router.post("/:id/approvals/:type/addenda", requireAnyPermission("approvals.update", "procurement.update"), approvals.addAddendum); // { note?, files?: [{ id, filename, url }] }
 
-// Procurement & delivery (stage 6). The Operations Coordinator works the BOQ,
-// quotes, orders and checklists (procurement.update); the Procurement Manager
-// signs the items marked theirs (procurement.approve). A price variation is
-// approved through the collaboration module: the coordinator raises a request
-// of kind "approval" (POST /:id/collaboration/requests, department sales for
-// the sales manager or admin for the business owner) and the approver decides
-// it on POST /collaboration/requests/:id/decision. Every write returns the
-// whole job.
+// Procurement & delivery (stage 6). The Operations Coordinator (procurement.update)
+// secures each job's materials: reserve stock from the warehouses (nearest the
+// site first, split across several if need be), request what none can cover
+// from Inventory, and record the Green Deal job. Purchase orders are raised in
+// Inventory (/api/inventory). Every write returns the whole job.
 const procure = requirePermission("procurement.update");
 router.get("/:id/procurement", requireAnyPermission("procurement.read", "leads.read", "estimation.read", "approvals.read"), procurement.getOne);
-router.patch("/:id/procurement/checklist/:section", requireAnyPermission("procurement.update", "procurement.approve"), procurement.checklist); // { patch: { key: answer } } — section: boq | quote | po | receipt | jobCreation
-router.put("/:id/procurement/boq", procure, procurement.boq); // { lines: [{ key, siteQty?, inInventory?, quotedUnitCost?, supplier?, availability?, leadTimeDays? }], add?, remove?, revise?, reason? }
-router.post("/:id/procurement/quotes", procure, procurement.addQuote); // { supplier, total, validUntil?, receivedAt?, note? }
-router.delete("/:id/procurement/quotes/:index", procure, procurement.removeQuote);
-router.post("/:id/procurement/purchase-orders", procure, procurement.createPurchaseOrder); // { supplier, lines, total?, deliveryEta? } → draft
-router.patch("/:id/procurement/purchase-orders/:poId", procure, procurement.updatePurchaseOrder); // { status?, supplier?, lines?, total?, deliveryEta?, scheduledFor?, deliveredAt?, receivedBy? }
-router.delete("/:id/procurement/purchase-orders/:poId", procure, procurement.deletePurchaseOrder); // drafts only
+router.put("/:id/procurement/boq", procure, procurement.boq); // { lines: [{ key, siteQty?, productId? }], add?: [{ item, brand?, unit?, kind?, siteQty, productId? }], remove?: [key] }
+router.post("/:id/procurement/reserve", procure, procurement.reserve); // { boqKey, allocations: [{ warehouseId, quantity }] }
+router.post("/:id/procurement/secure-all", procure, procurement.secureAll); // takes every line from the nearest warehouses with stock
+router.post("/:id/procurement/request-all", procure, procurement.requestAll); // asks Inventory for what no warehouse covers, on every line
+router.post("/:id/procurement/release", procure, procurement.release); // { boqKey?, reservationId? }
+router.post("/:id/procurement/requests", procure, procurement.requestStock); // { boqKey, quantity, note? } → asks Inventory for what no warehouse can cover
+router.delete("/:id/procurement/requests/:requestId", procure, procurement.withdrawRequest); // an open request nobody has ordered
+router.put("/:id/procurement/green-deal", procure, procurement.greenDeal); // { jobId } — blank clears
 
 // Job history: notes people add plus system events (assignments, notifications).
 router.get("/:id/history", readAny, getHistory);

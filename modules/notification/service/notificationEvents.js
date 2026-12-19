@@ -20,6 +20,13 @@ export const NOTIFICATION_EVENTS = {
     // Marketing campaign briefs (modules/campaign): sent for approval, and the decision back to the owner.
     "marketing.campaign.submitted": { label: "Campaign brief waiting for approval", priority: "medium" },
     "marketing.campaign.decided": { label: "Campaign brief approved or rejected", priority: "medium" },
+    // Inventory (modules/inventory): low stock, write-offs, purchase orders raised from the jobs' needs.
+    "inventory.low_stock": { label: "Stock fell to its reorder level", priority: "medium" },
+    "inventory.write_off.requested": { label: "Stock write-off waiting for approval", priority: "high" },
+    "inventory.write_off.decided": { label: "Stock write-off approved or rejected", priority: "medium" },
+    "inventory.po.approval_needed": { label: "Purchase order waiting for approval", priority: "high" },
+    "inventory.purchase_order.received": { label: "Materials arrived for a job", priority: "medium" },
+    "inventory.stock_request": { label: "Procurement asked Inventory for stock", priority: "medium" },
     "estimation.on_hold": { label: "Estimation sent back to sales", priority: "high" },
     "estimation.site_visit": { label: "Pre-site inspection needed", priority: "medium" },
     "lead.changed": { label: "Lead details changed after handover", priority: "high" },

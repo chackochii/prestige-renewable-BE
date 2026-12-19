@@ -1,8 +1,6 @@
-// Procurement & delivery (stage 6): the board, one job's record, the BOQ and
-// its rounds, supplier quotes, purchase orders and the coordinator's
-// checklists. Permissions are on the routes. The price-variation approvals are
-// requested and decided through the collaboration module (requests of kind
-// "approval"), which records each decision on the job.
+// Procurement & delivery (stage 6): the board, one job's materials, reserving
+// stock from warehouses, requesting what is missing from Inventory, and the
+// Green Deal job. Permissions are on the routes.
 
 import * as procurement from "../service/procurementService.js";
 import asyncHandler from "../../../utils/asyncHandler.js";
@@ -18,30 +16,34 @@ export const getOne = asyncHandler(async (req, res) => {
     successResponse(res, { data: await procurement.getProcurementJob(req.params.id, req.user) });
 });
 
-export const checklist = asyncHandler(async (req, res) => {
-    successResponse(res, { data: await procurement.updateChecklist(req.params.id, req.params.section, req.body, req.user) });
-});
-
 export const boq = asyncHandler(async (req, res) => {
     successResponse(res, { data: await procurement.updateBoq(req.params.id, req.body, req.user) });
 });
 
-export const addQuote = asyncHandler(async (req, res) => {
-    successResponse(res, { data: await procurement.addQuote(req.params.id, req.body, req.user) }, 201);
+export const reserve = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await procurement.reserveLine(req.params.id, req.body, req.user, req.activity) });
 });
 
-export const removeQuote = asyncHandler(async (req, res) => {
-    successResponse(res, { data: await procurement.removeQuote(req.params.id, req.params.index, req.user) });
+export const secureAll = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await procurement.secureAll(req.params.id, req.body, req.user, req.activity) });
 });
 
-export const createPurchaseOrder = asyncHandler(async (req, res) => {
-    successResponse(res, { data: await procurement.createPurchaseOrder(req.params.id, req.body, req.user) }, 201);
+export const requestAll = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await procurement.requestAll(req.params.id, req.body, req.user) });
 });
 
-export const updatePurchaseOrder = asyncHandler(async (req, res) => {
-    successResponse(res, { data: await procurement.updatePurchaseOrder(req.params.id, req.params.poId, req.body, req.user) });
+export const release = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await procurement.releaseLine(req.params.id, req.body, req.user, req.activity) });
 });
 
-export const deletePurchaseOrder = asyncHandler(async (req, res) => {
-    successResponse(res, { data: await procurement.deletePurchaseOrder(req.params.id, req.params.poId, req.user) });
+export const requestStock = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await procurement.requestLine(req.params.id, req.body, req.user) }, 201);
+});
+
+export const withdrawRequest = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await procurement.withdrawRequest(req.params.id, req.params.requestId, req.user) });
+});
+
+export const greenDeal = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await procurement.setGreenDeal(req.params.id, req.body, req.user) });
 });

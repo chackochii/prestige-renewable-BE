@@ -19,7 +19,6 @@ import defineQuote from "../modules/opportunity/model/quote.js";
 import defineQuoteItem from "../modules/opportunity/model/quoteItem.js";
 import defineQuoteCost from "../modules/opportunity/model/quoteCost.js";
 import defineQuoteVersion from "../modules/opportunity/model/quoteVersion.js";
-import defineCatalogItem from "../modules/catalog/model/catalogItem.js";
 import defineDnspNetwork from "../modules/dnsp/model/dnspNetwork.js";
 import defineEstimate from "../modules/opportunity/model/estimate.js";
 import defineEstimateOption from "../modules/opportunity/model/estimateOption.js";
@@ -60,6 +59,13 @@ import defineInstallation from "../modules/delivery/model/installation.js";
 import defineAiSkill from "../modules/aiSkill/model/aiSkill.js";
 import defineAiSkillVersion from "../modules/aiSkill/model/aiSkillVersion.js";
 import defineEnergyProposal from "../modules/energyProposal/model/energyProposal.js";
+import defineWarehouse from "../modules/inventory/model/warehouse.js";
+import defineStockLevel from "../modules/inventory/model/stockLevel.js";
+import defineStockMovement from "../modules/inventory/model/stockMovement.js";
+import defineStockReservation from "../modules/inventory/model/stockReservation.js";
+import defineSerialNumber from "../modules/inventory/model/serialNumber.js";
+import definePurchaseOrderJob from "../modules/inventory/model/purchaseOrderJob.js";
+import defineStockRequest from "../modules/inventory/model/stockRequest.js";
 
 const db = { sequelize };
 
@@ -81,7 +87,6 @@ db.Quote = defineQuote(sequelize, DataTypes);
 db.QuoteItem = defineQuoteItem(sequelize, DataTypes);
 db.QuoteCost = defineQuoteCost(sequelize, DataTypes);
 db.QuoteVersion = defineQuoteVersion(sequelize, DataTypes);
-db.CatalogItem = defineCatalogItem(sequelize, DataTypes);
 db.DnspNetwork = defineDnspNetwork(sequelize, DataTypes);
 
 // Lead ingestion (ad platforms & ServiceM8)
@@ -145,6 +150,16 @@ db.AiSkill = defineAiSkill(sequelize, DataTypes);
 db.AiSkillVersion = defineAiSkillVersion(sequelize, DataTypes);
 db.EnergyProposal = defineEnergyProposal(sequelize, DataTypes);
 
+// Inventory: warehouses, stock, reservations for jobs, serial numbers, and the
+// jobs an Inventory purchase order covers (modules/inventory)
+db.Warehouse = defineWarehouse(sequelize, DataTypes);
+db.StockLevel = defineStockLevel(sequelize, DataTypes);
+db.StockMovement = defineStockMovement(sequelize, DataTypes);
+db.StockReservation = defineStockReservation(sequelize, DataTypes);
+db.SerialNumber = defineSerialNumber(sequelize, DataTypes);
+db.PurchaseOrderJob = definePurchaseOrderJob(sequelize, DataTypes);
+db.StockRequest = defineStockRequest(sequelize, DataTypes);
+
 Object.values(db)
     .filter((model) => typeof model?.associate === "function")
     .forEach((model) => model.associate(db));
@@ -167,7 +182,6 @@ export const {
     QuoteItem,
     QuoteCost,
     QuoteVersion,
-    CatalogItem,
     DnspNetwork,
     IntegrationConnection,
     InboundLead,
@@ -208,6 +222,13 @@ export const {
     AiSkill,
     AiSkillVersion,
     EnergyProposal,
+    Warehouse,
+    StockLevel,
+    StockMovement,
+    StockReservation,
+    SerialNumber,
+    PurchaseOrderJob,
+    StockRequest,
 } = db;
 
 export { sequelize };

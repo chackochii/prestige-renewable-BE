@@ -1,7 +1,14 @@
-// A purchase order on a job (procurement & delivery, stage 6): drafted while
-// the price variation is cleared, sent to the supplier once it may be, then
-// confirmed, scheduled for delivery and received on site. `lines` are the
-// keys of the BOQ lines it covers (procurement_jobs.boq).
+// A purchase order: drafted, sent to the supplier once it may be, then
+// confirmed, scheduled for delivery and received.
+//
+//  - source "inventory" (Dec 2026 on): raised from Inventory → To order. One
+//    order can cover several jobs and restock; `lines` are product lines
+//    [{ lineId, productId, name, brand, unit, quantity, unitCost, receivedQty,
+//    allocations: [{ opportunityId, boqKey, quantity }] }] and
+//    purchase_order_jobs lists the jobs. Delivered to a warehouse (warehouseId)
+//    or straight to a job's site (deliveryOpportunityId).
+//  - source "job" (before): raised on one job (opportunityId); `lines` are the
+//    keys of the BOQ lines it covers (procurement_jobs.boq).
 export const PURCHASE_ORDER_STATUSES = ["draft", "sent", "confirmed", "scheduled", "delivered"];
 
 export default (sequelize, DataTypes) => {
@@ -9,7 +16,7 @@ export default (sequelize, DataTypes) => {
         "PurchaseOrder",
         {
             id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
-            opportunityId: { type: DataTypes.INTEGER, allowNull: false },
+            opportunityId: { type: DataTypes.INTEGER, allowNull: true }, // null: an Inventory order (see purchase_order_jobs)
             ref: { type: DataTypes.STRING, allowNull: false }, // the PO number, e.g. PO-26-0112
             supplier: { type: DataTypes.STRING }, // e.g. "Atlas Storage APAC"
             items: { type: DataTypes.TEXT }, // free-text description, kept for older rows
@@ -34,6 +41,12 @@ export default (sequelize, DataTypes) => {
             // enforced via approvalPolicy.assertNotPurchaseOrderSelfApproval.
             approvedById: { type: DataTypes.INTEGER, allowNull: true },
             approvedAt: { type: DataTypes.DATE },
+            businessUnitId: { type: DataTypes.INTEGER, allowNull: true },
+            supplierId: { type: DataTypes.INTEGER, allowNull: true },
+            warehouseId: { type: DataTypes.INTEGER, allowNull: true },
+            deliveryOpportunityId: { type: DataTypes.INTEGER, allowNull: true },
+            source: { type: DataTypes.STRING(20), allowNull: false, defaultValue: "job", validate: { isIn: [["job", "inventory"]] } },
+            notes: { type: DataTypes.TEXT },
             // { reason, at, by } — raised before the job's approvals were
             // reopened: held (not sent) until someone marks it reviewed.
             reviewFlag: { type: DataTypes.JSONB },
@@ -46,6 +59,11 @@ export default (sequelize, DataTypes) => {
         PurchaseOrder.belongsTo(db.User, { foreignKey: "confirmingUserId", as: "confirmingUser" });
         PurchaseOrder.belongsTo(db.User, { foreignKey: "createdById", as: "createdBy" });
         PurchaseOrder.belongsTo(db.User, { foreignKey: "approvedById", as: "approvedBy" });
+        PurchaseOrder.belongsTo(db.BusinessUnit, { foreignKey: "businessUnitId", as: "businessUnit" });
+        PurchaseOrder.belongsTo(db.Supplier, { foreignKey: "supplierId", as: "supplierRecord" });
+        PurchaseOrder.belongsTo(db.Warehouse, { foreignKey: "warehouseId", as: "warehouse" });
+        PurchaseOrder.belongsTo(db.Opportunity, { foreignKey: "deliveryOpportunityId", as: "deliveryJob" });
+        PurchaseOrder.hasMany(db.PurchaseOrderJob, { foreignKey: "purchaseOrderId", as: "jobs" });
     };
 
     return PurchaseOrder;

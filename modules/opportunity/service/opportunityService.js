@@ -713,6 +713,12 @@ export const updateLead = async (id, payload = {}, actor, ctx = null) => {
             actor,
         });
 
+    // A job lost or closed out lets go of the stock held for it (Inventory).
+    if (fields.lifecycle && fields.lifecycle !== lifecycleWas && ["Lost", "Closed"].includes(fields.lifecycle)) {
+        const { releaseJobReservations } = await import("../../inventory/service/stockService.js");
+        await releaseJobReservations(opportunity.id).catch(() => {});
+    }
+
     const updated = await getOpportunity(opportunity.id);
     if (duplicateWarnings) updated.duplicateWarnings = duplicateWarnings;
     return updated;

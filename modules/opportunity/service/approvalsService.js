@@ -42,6 +42,7 @@ import { APPROVAL_STATUSES } from "../model/approval.js";
 import { serviceRequirementKeys } from "../model/opportunity.js";
 import { LIVE_STATUSES } from "../model/proposal.js";
 import { newestFirst, pageOf, pagingOf } from "../../../utils/pagination.js";
+import { purchaseOrdersForJobs } from "../../inventory/service/jobStockService.js";
 
 const { Opportunity, Approval, BusinessUnit, User, Proposal, QuoteVersion, OpportunityHistory, Notification, PurchaseOrder, RequoteRequest, Document } = db;
 
@@ -347,7 +348,17 @@ const num = (value) => (value === null || value === undefined || value === "" ? 
 /** The system as the approvals forms describe it, read off the accepted quote's items. */
 const systemFromItems = (items) => {
     const list = Array.isArray(items) ? items : [];
-    const of = (...keys) => list.filter((item) => keys.includes(item.itemKey));
+    // Quote lines are inventory products ("product:<id>"), earlier ones carried
+    // the old catalog keys — so a line is told by either, or by its item name.
+    const KINDS = {
+        solar_panel: [["solar_panel"], /solar panel|pv module/i],
+        string_inverter: [["string_inverter"], /^(?!.*hybrid).*inverter/i],
+        hybrid_inverter: [["hybrid_inverter"], /hybrid.*inverter/i],
+        battery: [["battery"], /battery/i],
+        ev_charger: [["ev_charger"], /ev charger/i],
+    };
+    const of = (...kinds) =>
+        list.filter((item) => kinds.some((kind) => KINDS[kind][0].includes(item.itemKey) || (/^product:/.test(String(item.itemKey ?? "")) || !item.itemKey ? KINDS[kind][1].test(String(item.itemName ?? "")) : false)));
     const name = (item) => item.brand || item.itemName || "";
     const panels = of("solar_panel");
     const panelQty = panels.reduce((sum, item) => sum + (num(item.quantity) || 0), 0);
@@ -1114,7 +1125,8 @@ export const reopenApprovals = async (id, payload = {}, actor) => {
         approvalReopened: stamp(actor, { reason, fromStage }),
         approvalSent: null,
     });
-    const orders = await PurchaseOrder.findAll({ where: { opportunityId: opportunity.id }, order: [["id", "ASC"]] });
+    // The job's own orders, and the Inventory drafts covering it (sent ones have gone; drafts wait for a review).
+    const orders = (await purchaseOrdersForJobs([opportunity.id])).filter((po) => po.source !== "inventory" || po.status === "draft");
     const flag = { reason: `Approvals reopened${actor?.name ? ` by ${actor.name}` : ""}: ${reason}`.slice(0, 2000), at: now.toISOString(), by: actor?.name ?? null };
     for (const po of orders) await po.update({ reviewFlag: flag });
     await recordSystemEvent(
@@ -1311,6 +1323,9 @@ export const resolveRejection = async (id, type, payload = {}, actor) => {
         if (!Object.hasOwn(LOST_REASONS, lostReason)) throw httpError(400, `lostReason must be one of: ${Object.keys(LOST_REASONS).join(", ")}`);
         const lifecycleWas = opportunity.lifecycle;
         await opportunity.update({ lifecycle: "Lost", lostReason, approvalHold: null });
+        // Lost: the stock held for it goes back to free stock (Inventory).
+        const { releaseJobReservations } = await import("../../inventory/service/stockService.js");
+        await releaseJobReservations(opportunity.id).catch(() => {});
         await recordSystemEvent(opportunity, `Closed as lost from Approvals — ${label} ${finer} — ${LOST_REASONS[lostReason]}: ${reason}`.slice(0, 5000), actor);
         await notify({
             event: "lifecycle.changed",

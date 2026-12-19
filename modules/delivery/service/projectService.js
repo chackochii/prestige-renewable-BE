@@ -20,8 +20,9 @@ import { STAGE_LABELS } from "../../opportunity/service/stageAccess.js";
 import { presentJob } from "./jobScheduleService.js";
 import { PROJECT_STATUSES, PAYMENT_TYPES, INSTALLATION_STATUSES, PROCUREMENT_STATUSES } from "../model/project.js";
 import { httpError, isBlank, optionalLongText, oneOf, dateOnly, wholeNumber, nextCode, round2, userBrief } from "../../equipment/service/shared.js";
+import { purchaseOrdersForJobs } from "../../inventory/service/jobStockService.js";
 
-const { Project, Opportunity, BusinessUnit, User, Approval, Document, Proposal, QuoteVersion, LoanRequest, JobSchedule, Installation, CustomerPayment, PurchaseOrder, ProcurementJob, sequelize } = db;
+const { Project, Opportunity, BusinessUnit, User, Approval, Document, Proposal, QuoteVersion, LoanRequest, JobSchedule, Installation, CustomerPayment, ProcurementJob, sequelize } = db;
 
 const OPP_ATTRS = [
     "id", "number", "stage", "lifecycle", "businessUnitId", "customerLegalName", "customerTradingName", "customerEmail", "customerPhone",
@@ -112,7 +113,7 @@ const full = async (row) => {
         JobSchedule.findAll({ where: { opportunityId }, include: [{ model: User, as: "assignee", attributes: ["id", "name"] }], order: [["scheduledStart", "ASC"]] }),
         Installation.findAll({ where: { opportunityId }, include: [{ model: User, as: "installer", attributes: ["id", "name"] }], order: [["installationDate", "DESC"]] }),
         CustomerPayment.findAll({ where: { opportunityId }, order: [["dueAt", "ASC"]] }),
-        PurchaseOrder.findAll({ where: { opportunityId }, attributes: ["id", "ref", "supplier", "amount", "status", "eta", "scheduledFor", "deliveredAt"], order: [["id", "ASC"]] }),
+        purchaseOrdersForJobs([opportunityId]), // the job's own orders and the Inventory orders covering it
         ProcurementJob.findOne({ where: { opportunityId }, attributes: ["id", "enteredAt"] }),
     ]);
     const live = payments.filter((p) => p.status !== "cancelled");

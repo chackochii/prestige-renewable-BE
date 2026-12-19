@@ -23,6 +23,7 @@ const PAGES = [
     ["marketing", "Marketing", "/marketing", 20, "page.marketing.view"],
     ["approvals", "Approvals", "/approvals", 30, "page.approvals.view"],
     ["procurement", "Procurement", "/procurement", 40, "page.procurement.view"],
+    ["inventory", "Inventory", "/inventory", 42, "page.inventory.view"],
     ["construction", "Construction", "/construction", 45, "page.construction.view"],
     ["quotes", "Quotes", "/quotes", 50, "page.quotes.view"],
     ["costs", "Costs", "/costs", 60, "page.costs.view"],
@@ -45,6 +46,8 @@ const GRANTS = {
     "page.marketing.view": ["BO", "SMM"],
     "page.approvals.view": ["BO", "SMM", "SREP", "SSREP", "DEST", "BOM", "OPC", "PROC", "FIN"],
     "page.procurement.view": ["BO", "SMM", "SREP", "SSREP", "DEST", "BOM", "OPC", "SITEOM", "CREW", "PROC", "FIN"],
+    // Stock and orders: everyone who reads inventory (migration 20261219000001).
+    "page.inventory.view": ["BO", "SMM", "SREP", "SSREP", "DEST", "BOM", "OPC", "SITEOM", "CREW", "PROC", "FIN", "OMM"],
     "page.construction.view": ["BO", "SMM", "SREP", "SSREP", "DEST", "BOM", "OPC", "SITEOM", "CREW", "PROC", "QSM", "OMM"],
     "page.quotes.view": ["BO", "SMM", "SREP", "SSREP", "DEST", "BOM", "OPC", "PROC", "FIN"],
     "page.costs.view": ["BO", "SMM", "DEST", "BOM", "OPC", "PROC", "FIN"],

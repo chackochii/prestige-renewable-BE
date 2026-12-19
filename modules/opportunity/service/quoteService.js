@@ -1,5 +1,6 @@
 // The quote built at the estimation stage: one per opportunity, line items
-// priced from the catalog (copied at add time) and additional costs. Totals
+// priced from the inventory price list (copied at add time; itemKey
+// "product:<id>" names the product) and additional costs. Totals
 // and GST are derived by the client — nothing here stores a total.
 //
 // Its life: a `draft` while it is built (every edit is saved as it is made),
@@ -16,8 +17,9 @@ import { PROJECT_TYPES, TAX_TREATMENTS } from "../model/quote.js";
 import { COST_CALC_TYPES, COST_KINDS } from "../model/quoteCost.js";
 import { recordSystemEvent } from "./leadWorkflowService.js";
 import { statusByVersion } from "./quoteApprovalService.js";
+import { productForQuoteKey } from "../../inventory/service/productService.js";
 
-const { Opportunity, BusinessUnit, Quote, QuoteItem, QuoteCost, QuoteVersion, CatalogItem, User, sequelize } = db;
+const { Opportunity, BusinessUnit, Quote, QuoteItem, QuoteCost, QuoteVersion, User, sequelize } = db;
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -243,8 +245,8 @@ const itemFields = async (payload, { partial = false } = {}) => {
     if (has("itemName") || !partial) {
         fields.itemName = text(payload.itemName, 255);
         if (!fields.itemName && fields.itemKey) {
-            const catalog = await CatalogItem.findOne({ where: { key: fields.itemKey } });
-            fields.itemName = catalog?.name || "";
+            const product = await productForQuoteKey(fields.itemKey);
+            fields.itemName = product?.name || "";
         }
         if (!fields.itemName) throw httpError(400, "itemName is required");
     }

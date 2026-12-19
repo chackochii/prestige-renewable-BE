@@ -13,11 +13,11 @@ import loanRequestRoutes from "./loanRequestRoutes.js";
 import projectRoutes from "./projectRoutes.js";
 import quoteApprovalRoutes from "./quoteApprovalRoutes.js";
 import supplierRoutes from "./supplierRoutes.js";
-import catalogRoutes from "./catalogRoutes.js";
 import collaborationRoutes from "./collaborationRoutes.js";
 import dnspNetworkRoutes from "./dnspNetworkRoutes.js";
 import inboundLeadRoutes from "./inboundLeadRoutes.js";
 import integrationRoutes from "./integrationRoutes.js";
+import inventoryRoutes from "./inventoryRoutes.js";
 import marketingRoutes from "./marketingRoutes.js";
 import notificationRoutes from "./notificationRoutes.js";
 import opportunityRoutes from "./opportunityRoutes.js";
@@ -48,11 +48,11 @@ router.use("/loan-requests", loanRequestRoutes); // finance applications
 router.use("/projects", projectRoutes); // project status
 router.use("/quote-approvals", quoteApprovalRoutes); // the Senior Sales approval queue
 router.use("/suppliers", supplierRoutes); // suppliers and supplier credit
-router.use("/catalog", catalogRoutes);
 router.use("/collaboration", collaborationRoutes);
 router.use("/dnsp-networks", dnspNetworkRoutes);
 router.use("/inbound-leads", inboundLeadRoutes); // the lead inbox (ad-platform leads awaiting review)
 router.use("/integrations", integrationRoutes); // lead connections (admin)
+router.use("/inventory", inventoryRoutes); // products, stock, warehouses, job reservations, purchase orders, the quote price list
 router.use("/marketing", marketingRoutes); // campaign briefs, approval, performance, Google Ads sync
 router.use("/notifications", notificationRoutes);
 router.use("/opportunities", opportunityRoutes);
