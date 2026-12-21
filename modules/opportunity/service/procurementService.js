@@ -13,14 +13,15 @@
 // A quote reserves nothing — reservation starts here.
 //
 // The job leaves procurement once every stocked line is covered by issued or
-// reserved stock (procurementBlocker). The Green Deal job (set up in
-// construction) is the one other gate, out of construction.
+// reserved stock (procurementBlocker). It leaves construction once the Green
+// Deal job is created and every construction task is done (constructionBlocker).
 //
 // The old BOQ-vs-site checklists (CL-11 to CL-14), supplier quotes and
 // price-variation approvals were removed in this rebuild; purchase orders are
 // raised in Inventory. Orders raised on a job before are still shown on it.
 import { Op } from "sequelize";
 import db from "../../../models/index.js";
+import { CONSTRUCTION_TASKS } from "../../construction/constructionTasks.js";
 import { parseId } from "../../../utils/ids.js";
 import { oneLine } from "../../../utils/text.js";
 import { notify } from "../../notification/service/notificationService.js";
@@ -30,7 +31,7 @@ import { searchCondition } from "./opportunityService.js";
 import { readableStages } from "./stageAccess.js";
 import { acceptedProposalsFor, siteOf } from "./approvalsService.js";
 import { newestFirst, pageOf, pagingOf } from "../../../utils/pagination.js";
-import { allocationsForJob, availabilityByWarehouse, jobStockStatus, purchaseOrdersForJobs, rankWarehouses } from "../../inventory/service/jobStockService.js";
+import { allocationsForJob, availabilityByWarehouse, jobStockStatus, jobStockStatuses, purchaseOrdersForJobs, rankWarehouses } from "../../inventory/service/jobStockService.js";
 import { productsForLines } from "../../inventory/service/shared.js";
 import { requestsForJob, createRequest, cancelRequest } from "../../inventory/service/stockRequestService.js";
 import { releaseForJob, reserveFromWarehouses, returnLineToStock } from "../../inventory/service/stockService.js";
@@ -99,7 +100,7 @@ const ensureJob = async (opportunity, actor = null) => {
     });
     await recordSystemEvent(
         opportunity,
-        `Entered Procurement & delivery — ${linesOf(row).length} line${linesOf(row).length === 1 ? "" : "s"} from ${accepted ? `the accepted ${accepted.quoteVersion?.quoteNumber || "quote"} v${accepted.quoteVersion?.version ?? ""}`.trim() : "no accepted quote — add the lines by hand"}`,
+        `Entered Product Allocation — ${linesOf(row).length} line${linesOf(row).length === 1 ? "" : "s"} from ${accepted ? `the accepted ${accepted.quoteVersion?.quoteNumber || "quote"} v${accepted.quoteVersion?.version ?? ""}`.trim() : "no accepted quote — add the lines by hand"}`,
         actor
     );
     return row;
@@ -107,7 +108,7 @@ const ensureJob = async (opportunity, actor = null) => {
 
 const loadJob = async (id, actor = null) => {
     const opportunity = await loadOpportunity(id);
-    if (opportunity.stage < PROCUREMENT_STAGE) throw httpError(400, "This job has not reached procurement & delivery yet");
+    if (opportunity.stage < PROCUREMENT_STAGE) throw httpError(400, "This job has not reached product allocation yet");
     return { opportunity, row: await ensureJob(opportunity, actor) };
 };
 
@@ -116,7 +117,7 @@ export const enterProcurement = async (opportunity, actor = null) => {
     const row = await ensureJob(opportunity, actor);
     await notify({
         event: "procurement.started",
-        title: `${opportunity.number}: procurement — secure the materials`,
+        title: `${opportunity.number}: product allocation — secure the materials`,
         body: `${customerLabel(opportunity)} — ${linesOf(row).length} line${linesOf(row).length === 1 ? "" : "s"} from the accepted quote. Reserve each from the nearest warehouse, or request what is missing from Inventory.`,
         roleCode: OPERATIONS_COORDINATOR_ROLE,
         userIds: [opportunity.operationalCoordinatorId],
@@ -219,6 +220,7 @@ const presentJob = async (opportunity, row, { people = new Map(), accepted = nul
         purchaseOrders: orders.map((po) => presentOrder(po, opportunity.id)),
         summary,
         greenDeal: row.greenDeal && row.greenDeal.created ? row.greenDeal : { created: false },
+        openConstructionTasks: opportunity.stage === CONSTRUCTION_STAGE ? await openConstructionTasks(opportunity.id) : [],
     };
 };
 
@@ -244,6 +246,9 @@ export const getProcurementJob = async (id, actor = null) => {
  * the ones that moved on in the last 30 days, narrowed to the stages the person
  * may read, newest at the top. Each row carries a summary of how much of its
  * materials is secured. `counts` covers the whole board for the stat cards.
+ *
+ * Reading it writes nothing: a job at the stage whose record has not been made
+ * yet is shown from its accepted quote, and gets one when it is opened.
  */
 export const procurementBoard = async (query = {}, actor) => {
     const paging = pagingOf(query);
@@ -251,6 +256,7 @@ export const procurementBoard = async (query = {}, actor) => {
     const allowed = await readableStages(actor);
     const since = new Date(Date.now() - 30 * 86400000);
     const matching = searchCondition(query.search);
+    // Every matching job, but only what ordering and counting them needs.
     const opportunities = await Opportunity.findAll({
         where: {
             businessUnitId: unitId,
@@ -261,57 +267,62 @@ export const procurementBoard = async (query = {}, actor) => {
                 ...(matching ? [matching] : []),
             ],
         },
-        limit: 1000,
+        attributes: ["id", "stage", "slaStartedAt", "createdAt"],
     });
     const counts = { all: 0, inStage: 0, needStock: 0, openRequests: 0, greenDeal: 0 };
     const empty = (total) => ({ rows: [], total, page: paging.page, pageSize: paging.pageSize, counts });
     if (!opportunities.length) return empty(0);
 
-    const ids = opportunities.map((o) => o.id);
-    const records = await ProcurementJob.findAll({ where: { opportunityId: { [Op.in]: ids } } });
+    const records = await ProcurementJob.findAll({ where: { opportunityId: { [Op.in]: opportunities.map((o) => o.id) } }, attributes: ["opportunityId", "enteredAt", "greenDeal"] });
     const rows = new Map(records.map((row) => [row.opportunityId, row]));
-    for (const opportunity of opportunities) if (!rows.has(opportunity.id) && opportunity.stage === PROCUREMENT_STAGE) rows.set(opportunity.id, await ensureJob(opportunity, actor));
-    const listed = opportunities.filter((o) => rows.has(o.id)).sort(newestFirst((o) => rows.get(o.id).enteredAt ?? o.slaStartedAt ?? o.createdAt));
+    const enteredAt = (o) => (rows.has(o.id) ? rows.get(o.id).enteredAt : o.slaStartedAt);
+    const listed = opportunities.filter((o) => rows.has(o.id) || o.stage === PROCUREMENT_STAGE).sort(newestFirst((o) => enteredAt(o) ?? o.slaStartedAt ?? o.createdAt));
+    const onPage = pageOf(listed, paging);
+    const inStage = listed.filter((o) => o.stage === PROCUREMENT_STAGE);
 
-    const summaryOf = async (opportunity) => {
-        const row = rows.get(opportunity.id);
-        const status = await jobStockStatus(opportunity, linesOf(row));
-        const lines = status.lines;
+    // The materials lists of the jobs whose stock is counted or shown.
+    const wanted = [...new Set([...inStage, ...onPage].map((o) => o.id))];
+    const lists = await ProcurementJob.findAll({ where: { opportunityId: { [Op.in]: wanted.filter((id) => rows.has(id)) } }, attributes: ["opportunityId", "boq"] });
+    const boqOf = new Map(lists.map((row) => [row.opportunityId, linesOf(row)]));
+    const unrecorded = wanted.filter((id) => !rows.has(id));
+    if (unrecorded.length) {
+        const quoted = await acceptedProposalsFor(unrecorded);
+        for (const id of unrecorded) boqOf.set(id, linesFromSnapshot(quoted.get(id)?.quoteVersion?.snapshot));
+    }
+    const statuses = await jobStockStatuses(wanted.map((id) => ({ id, boq: boqOf.get(id) ?? [] })));
+    const summaryOf = (id) => {
+        const lines = statuses.get(id).lines;
         return { lines: lines.length, covered: lines.filter((l) => l.needed > 0 && l.issued + l.reserved >= l.needed).length, requested: lines.filter((l) => l.requested > 0 || l.onOrder > 0).length, toSecure: lines.filter((l) => l.toOrder > 0).length, ready: lines.length > 0 && lines.every((l) => l.issued + l.reserved >= l.needed) };
     };
-    for (const opportunity of listed) {
-        counts.all += 1;
-        if (opportunity.stage === PROCUREMENT_STAGE) {
-            counts.inStage += 1;
-            const s = await summaryOf(opportunity);
-            if (!s.ready) counts.needStock += 1;
-        }
-        const row = rows.get(opportunity.id);
-        if (row.greenDeal?.created) counts.greenDeal += 1;
-    }
-    counts.openRequests = await db.StockRequest.count({ where: { opportunityId: { [Op.in]: listed.map((o) => o.id) }, status: "open" } });
 
-    const onPage = pageOf(listed, paging);
+    counts.all = listed.length;
+    counts.inStage = inStage.length;
+    counts.needStock = inStage.filter((o) => !summaryOf(o.id).ready).length;
+    counts.greenDeal = listed.filter((o) => rows.get(o.id)?.greenDeal?.created).length;
+    counts.openRequests = await db.StockRequest.count({ where: { opportunityId: { [Op.in]: listed.map((o) => o.id) }, status: "open" } });
     if (!onPage.length) return empty(listed.length);
-    const [people, accepted] = await Promise.all([peopleFor(onPage), acceptedProposalsFor(onPage.map((o) => o.id))]);
-    const out = [];
-    for (const opportunity of onPage) {
-        const row = rows.get(opportunity.id);
-        out.push({
-            id: opportunity.id,
+
+    const ids = onPage.map((o) => o.id);
+    const [full, accepted] = await Promise.all([Opportunity.findAll({ where: { id: { [Op.in]: ids } } }), acceptedProposalsFor(ids)]);
+    const fullOf = new Map(full.map((o) => [o.id, o]));
+    const people = await peopleFor(full);
+    const out = onPage.map(({ id }) => {
+        const opportunity = fullOf.get(id);
+        return {
+            id,
             number: opportunity.number,
             stage: opportunity.stage,
             customer: customerLabel(opportunity),
             site: siteOf(opportunity),
             salesperson: people.get(opportunity.salespersonId)?.name ?? null,
             coordinator: people.get(opportunity.operationalCoordinatorId)?.name ?? null,
-            enteredAt: row.enteredAt,
+            enteredAt: enteredAt(opportunity) ?? null,
             slaDueAt: opportunity.stage === PROCUREMENT_STAGE ? opportunity.slaDueAt : null,
-            acceptedValue: num(accepted.get(opportunity.id)?.grandTotal) ?? num(opportunity.acceptedValue),
-            summary: await summaryOf(opportunity),
-            greenDeal: Boolean(row.greenDeal?.created),
-        });
-    }
+            acceptedValue: num(accepted.get(id)?.grandTotal) ?? num(opportunity.acceptedValue),
+            summary: summaryOf(id),
+            greenDeal: Boolean(rows.get(id)?.greenDeal?.created),
+        };
+    });
     return { rows: out, total: listed.length, page: paging.page, pageSize: paging.pageSize, counts };
 };
 
@@ -380,7 +391,7 @@ export const reserveLine = async (id, payload = {}, actor, ctx) => {
 /** POST /:id/procurement/release — { boqKey }: puts the stock taken for a line back in its warehouse (any old holds are let go too). */
 export const releaseLine = async (id, payload = {}, actor, ctx) => {
     const { opportunity, row } = await loadJob(id, actor);
-    if (opportunity.stage > PROCUREMENT_STAGE) throw httpError(409, "This job has moved past procurement — its stock is on site now");
+    if (opportunity.stage > PROCUREMENT_STAGE) throw httpError(409, "This job has moved past product allocation — its stock is on site now");
     await releaseForJob(opportunity.id, payload, actor);
     const line = (await presentOne(opportunity, row)).boq?.find((l) => l.key === payload.boqKey);
     if (line?.issued > 0) await returnLineToStock(opportunity.id, payload, actor, ctx);
@@ -475,25 +486,33 @@ export const setGreenDeal = async (id, payload = {}, actor) => {
 /** Why the job cannot leave procurement, or null: every stocked line issued or reserved in full. */
 export const procurementBlocker = async (opportunity) => {
     const row = await ProcurementJob.findOne({ where: { opportunityId: opportunity.id } });
-    if (!row) return "Secure the job's materials before leaving procurement & delivery";
+    if (!row) return "Secure the job's materials before leaving product allocation";
     const status = await jobStockStatus(opportunity, linesOf(row));
     const short = status.lines.filter((l) => l.needed > 0 && l.issued + l.reserved < l.needed);
     if (!short.length) return null;
     return `Secure the materials before leaving procurement: ${short.slice(0, 4).map((l) => `${l.product.label} (${Math.round((l.needed - l.issued - l.reserved) * 1000) / 1000} ${l.product.unit} short)`).join(", ")}${short.length > 4 ? ` and ${short.length - 4} more` : ""}`;
 };
 
-/** Why the job cannot leave construction, or null: the Green Deal job is created. */
+/** The construction tasks of a job not yet marked done, by name, in the order the screen shows them. */
+export const openConstructionTasks = async (opportunityId) => {
+    const row = await db.ConstructionJob.findOne({ where: { opportunityId }, attributes: ["record"] });
+    return CONSTRUCTION_TASKS.filter(([key]) => !row?.record?.tasks?.[key]?.done).map(([, label]) => label);
+};
+
+/** Why the job cannot leave construction, or null: the Green Deal job is created and every construction task is done. */
 export const constructionBlocker = async (opportunity) => {
     const row = await ProcurementJob.findOne({ where: { opportunityId: opportunity.id } });
     if (!row?.greenDeal?.created) return "Create the job in Green Deal and record its id before leaving construction";
-    return null;
+    const open = await openConstructionTasks(opportunity.id);
+    if (!open.length) return null;
+    return `Finish the construction tasks before leaving construction: ${open.slice(0, 4).join(", ")}${open.length > 4 ? ` and ${open.length - 4} more` : ""}`;
 };
 
 // ---- Price-variation approvals (removed) -------------------------------------------------------------
 // Collaboration's "approval" requests used to link to a job's price variation.
 // There is none now: raising one is refused, and the rest are no-ops.
 export const assertVariationApprovalRequestable = async () => {
-    throw httpError(409, "Price-variation approvals are no longer part of procurement");
+    throw httpError(409, "Price-variation approvals are no longer part of product allocation");
 };
 export const linkVariationApprovalRequest = async () => {};
 export const relinkVariationApprovalRequest = async () => {};

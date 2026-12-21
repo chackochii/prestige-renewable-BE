@@ -361,7 +361,7 @@ const JOB_FIELDS = [
     f("Approvals", "Required approvals", (o) => o.requiredApprovals),
     f("Approvals", "Job-only approval types", (o) => o.customApprovalTypes),
     f("Approvals", "Approvals on hold", (o) => o.approvalHold),
-    f("Approvals", "Sent to procurement", (o) => o.approvalSent),
+    f("Approvals", "Sent to product allocation", (o) => o.approvalSent),
     f("Approvals", "Approvals reopened", (o) => o.approvalReopened),
     f("Approvals", "Approval review needed", (o) => o.approvalReview),
     f("Approvals", "Returned from approvals", (o) => o.approvalReturn),
@@ -388,7 +388,7 @@ const JOB_FIELDS = [
 const LONG_FIELDS = new Set([
     "Customer comments", "Site access notes", "Contact attempts", "Custom fields", "Notes", "Feedback",
     "Estimation checklist", "Estimation inputs", "Lead change summary", "Site inspection", "Estimate notes",
-    "Job baseline", "Approvals on hold", "Sent to procurement", "Approvals reopened", "Approval review needed",
+    "Job baseline", "Approvals on hold", "Sent to product allocation", "Approvals reopened", "Approval review needed",
     "Returned from approvals", "Service", "Post-work enquiries",
 ]);
 
@@ -702,7 +702,7 @@ const childSheets = (x) => {
             })),
         },
         {
-            name: "Procurement BOQ",
+            name: "Product Allocation BOQ",
             columns: [
                 { header: "Item", key: "item" },
                 { header: "Kind", key: "kind" },
@@ -747,7 +747,7 @@ const childSheets = (x) => {
         {
             // Everything else on the procurement record, one answer a row, so a
             // checklist question added later still lands somewhere readable.
-            name: "Procurement record",
+            name: "Product Allocation record",
             columns: [
                 { header: "Section", key: "section" },
                 { header: "Item", key: "item" },
@@ -756,7 +756,7 @@ const childSheets = (x) => {
             rows: x.procurementJobs.flatMap((pj) => {
                 const base = { job: job(pj.opportunityId), opportunityId: pj.opportunityId };
                 const rows = [];
-                if (pj.enteredAt) rows.push({ ...base, section: "Procurement", item: "Entered procurement", value: describe(pj.enteredAt, timeZone) });
+                if (pj.enteredAt) rows.push({ ...base, section: "Product Allocation", item: "Entered product allocation", value: describe(pj.enteredAt, timeZone) });
                 for (const [section, answers] of Object.entries(pj.checklist ?? {})) {
                     const title = `Checklist: ${CHECKLIST_SECTIONS[section] ?? labelOf(section)}`;
                     if (answers && typeof answers === "object" && !Array.isArray(answers)) {

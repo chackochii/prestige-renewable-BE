@@ -9,7 +9,7 @@
 //    or straight to a job's site (deliveryOpportunityId).
 //  - source "job" (before): raised on one job (opportunityId); `lines` are the
 //    keys of the BOQ lines it covers (procurement_jobs.boq).
-export const PURCHASE_ORDER_STATUSES = ["draft", "sent", "confirmed", "scheduled", "delivered"];
+export const PURCHASE_ORDER_STATUSES = ["draft", "sent", "confirmed", "scheduled", "delivered", "rejected"];
 
 export default (sequelize, DataTypes) => {
     const PurchaseOrder = sequelize.define(
@@ -47,6 +47,16 @@ export default (sequelize, DataTypes) => {
             deliveryOpportunityId: { type: DataTypes.INTEGER, allowNull: true },
             source: { type: DataTypes.STRING(20), allowNull: false, defaultValue: "job", validate: { isIn: [["job", "inventory"]] } },
             notes: { type: DataTypes.TEXT },
+            // Additional items: [{ description, quantity, unitCost }] - freight, consumables
+            // and the like. On the order and in its total, never received into stock.
+            extras: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
+            // Makes the supplier's link (utils: purchaseOrderService.linkTokenFor); a new salt cancels it.
+            linkSalt: { type: DataTypes.STRING(40) },
+            // The supplier's answer from that link: accepted -> the order is confirmed, rejected -> status "rejected".
+            supplierResponse: { type: DataTypes.STRING(10), validate: { isIn: [["accepted", "rejected"]] } },
+            supplierRespondedAt: { type: DataTypes.DATE },
+            supplierResponseName: { type: DataTypes.STRING(120) },
+            supplierResponseNote: { type: DataTypes.TEXT },
             // { reason, at, by } — raised before the job's approvals were
             // reopened: held (not sent) until someone marks it reviewed.
             reviewFlag: { type: DataTypes.JSONB },

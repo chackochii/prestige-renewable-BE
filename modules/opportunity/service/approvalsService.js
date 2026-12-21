@@ -224,7 +224,7 @@ const syncRows = async (opportunity, catalogue) => {
 export const setRequiredApprovals = async (id, payload = {}, actor) => {
     const opportunity = await loadOpportunity(id);
     if (opportunity.stage > APPROVALS_STAGE && opportunity.approvalSent)
-        throw httpError(409, "The job has been sent to Procurement — reopen its approvals to change which ones it needs");
+        throw httpError(409, "The job has been sent to Product Allocation — reopen its approvals to change which ones it needs");
     const unit = await BusinessUnit.findByPk(opportunity.businessUnitId);
     const requested = assertApprovalKeys(sanitizeRequiredApprovals(payload.keys ?? payload.requiredApprovals ?? []), unit, opportunity);
 
@@ -796,7 +796,7 @@ export const approvalsBoard = async (query = {}, actor) => {
                 { stage: { [Op.lt]: APPROVALS_STAGE }, approvalReturn: { [Op.ne]: null } },
             ],
         },
-        limit: 1000,
+        // No limit: the counts need every job, and the rows are paged below.
     });
     const counts = { all: 0, pending: 0, ready: 0, rejected: 0, overdue: 0, on_hold: 0, returned: 0, review: 0, sent: 0, approved: 0 };
     const empty = { rows: [], total: 0, page: paging.page, pageSize: paging.pageSize, counts };
@@ -936,9 +936,9 @@ const afterStatusChange = async (opportunity, row, actor) => {
         const rows = await Approval.findAll({ where: { opportunityId: opportunity.id } });
         const counted = countedRows(opportunity, rows);
         if (!counted.length || counted.some((candidate) => groupOf(candidate) !== "complete")) return;
-        await recordSystemEvent(opportunity, "All approvals complete — ready to send to Procurement", actor);
-        const title = `${opportunity.number}: approvals complete — ready to send to procurement`;
-        const body = `${customerLabel(opportunity)} — every approval is complete${opportunity.approvalHold ? " (the job is On Hold — resume it first)" : ""}. Send the job to Procurement from the approvals page.`;
+        await recordSystemEvent(opportunity, "All approvals complete — ready to send to Product Allocation", actor);
+        const title = `${opportunity.number}: approvals complete — ready to send to product allocation`;
+        const body = `${customerLabel(opportunity)} — every approval is complete${opportunity.approvalHold ? " (the job is On Hold — resume it first)" : ""}. Send the job to Product Allocation from the approvals page.`;
         await notify({ event: "approvals.complete", title, body, roleCode: OPERATIONS_COORDINATOR_ROLE, userIds: [opportunity.operationalCoordinatorId], opportunity, actor, includeActor: true });
         await notify({ event: "approvals.complete", title, body, roleCode: BUSINESS_OWNER_ROLE, opportunity, actor });
     }
@@ -986,7 +986,7 @@ export const updateApproval = async (id, type, payload = {}, actor) => {
     if (changing && opportunity.stage > APPROVALS_STAGE) {
         const answers = update.checklist ?? answersOf(row);
         if (!LAPSED.includes(answers.outcome ?? answers.status))
-            throw httpError(409, "The job has been sent to Procurement — its approvals are read-only. Record it as revoked or expired, or reopen the approvals to change it.");
+            throw httpError(409, "The job has been sent to Product Allocation — its approvals are read-only. Record it as revoked or expired, or reopen the approvals to change it.");
         // A checklist saves as it is typed: until the lapse's records are in it
         // reports an interim status, and the approval stays as it was.
         if (update.status !== "rejected") {
@@ -1039,20 +1039,20 @@ const stamp = (actor, extra = {}) => ({ at: new Date().toISOString(), by: actor?
 export const sendToProcurement = async (opportunity, actor, { conditionsReviewed = false } = {}) => {
     const unit = await BusinessUnit.findByPk(opportunity.businessUnitId);
     if (!(await mayUse(actor, unit, "sendRoles", advancePermissionFor(APPROVALS_STAGE))))
-        throw httpError(403, "Sending a job to Procurement needs one of the roles picked on Unit settings (Approvals access), or approvals.update");
+        throw httpError(403, "Sending a job to Product Allocation needs one of the roles picked on Unit settings (Approvals access), or approvals.update");
     const [rows, accepted] = await Promise.all([Approval.findAll({ where: { opportunityId: opportunity.id } }), acceptedProposalsFor([opportunity.id])]);
     const blockers = sendBlockersFor(opportunity, rows, acceptedValueOf(opportunity, accepted.get(opportunity.id)));
     if (blockers.length) throw httpError(400, blockers.join(" · "));
     const conditions = conditionsOf(opportunity, rows);
     if (conditions.length && conditionsReviewed !== true)
-        throw httpError(400, `Review the conditions on ${conditions.map((entry) => entry.label).join(", ")} before sending the job to Procurement (conditionsReviewed)`);
+        throw httpError(400, `Review the conditions on ${conditions.map((entry) => entry.label).join(", ")} before sending the job to Product Allocation (conditionsReviewed)`);
 
     const listed = conditions.map((entry) => `${entry.label}: ${entry.conditions}`).join("; ");
-    const title = `${opportunity.number}: sent to procurement — create the job and start`;
+    const title = `${opportunity.number}: sent to product allocation — create the job and start`;
     const body = `${customerLabel(opportunity)} — every approval is complete; sent by ${actor?.name ?? "operations"}.${listed ? ` Approval conditions to work to: ${listed}.` : ""} Create the job and start procurement.`;
     await moveToNextStage(opportunity, actor, { event: "approvals.complete", title, body });
     await opportunity.update({ approvalSent: stamp(actor, { conditionsReviewed: conditions.length > 0 }), approvalReopened: null });
-    await recordSystemEvent(opportunity, `Sent to Procurement${listed ? ` — approval conditions reviewed: ${listed}` : ""}`.slice(0, 5000), actor);
+    await recordSystemEvent(opportunity, `Sent to Product Allocation${listed ? ` — approval conditions reviewed: ${listed}` : ""}`.slice(0, 5000), actor);
     await notify({ event: "approvals.complete", title, body: body.slice(0, 2000), roleCode: PROCUREMENT_ROLE, opportunity, actor, includeActor: true });
     return getOpportunity(opportunity.id);
 };
@@ -1110,7 +1110,7 @@ export const reopenApprovals = async (id, payload = {}, actor) => {
     if (!reason) throw httpError(400, "Say why the approvals need to change (reason)");
     if (opportunity.lifecycle !== "Active") throw httpError(400, "Only active jobs can have their approvals reopened");
     if (!REOPENABLE_STAGES.includes(opportunity.stage))
-        throw httpError(409, "Approvals are reopened while the job is in Procurement & delivery or Construction");
+        throw httpError(409, "Approvals are reopened while the job is in Product Allocation or Construction");
     const unit = await BusinessUnit.findByPk(opportunity.businessUnitId);
     if (!(await mayUse(actor, unit, "reopenRoles", "approvals.approve")))
         throw httpError(403, "Reopening approvals needs one of the roles picked on Unit settings (Approvals access), or approvals.approve");

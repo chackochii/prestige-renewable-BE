@@ -54,12 +54,17 @@ export const ATTACHMENT_CATEGORIES = {
     bill: "energy_bill",
     document: "lead",
     client_document: "evidence", // what the client sends over during estimation
+    payment_receipt: "evidence", // the customer's receipt for an invoice, sent through their invoice form
     // Approvals: the evidence on an approval, and documents added to one once the job has moved on.
     approval: "approval",
     // Procurement & delivery: what the checklists attach (CL-12 quotes, CL-13 PO records, CL-14 receipts and photos).
     supplier_quote: "supplier_quote",
+    external_quote: "supplier_quote", // an outside quote PDF uploaded into the quote builder
     purchase_order: "other",
     delivery_receipt: "evidence",
+    construction_photo: "site_photo", // install, labelling, commissioning and clean-up photos (Green Deal)
+    extra_bill: "other", // the bill or receipt for extra materials used on site
+    swms: "certificate", // the signed SWMS from the construction pre-start pack
 };
 // A document without a recorded category reads as the one its type was most
 // often uploaded under — "evidence" is a client document unless the row says

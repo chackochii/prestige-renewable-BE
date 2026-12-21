@@ -79,7 +79,7 @@ export const listSerials = asyncHandler(async (req, res) => {
 // ---- Jobs ------------------------------------------------------------------------------
 
 export const listJobs = asyncHandler(async (req, res) => {
-    successResponse(res, { data: await stock.listJobsStock(req.query, req.user) });
+    successResponse(res, await stock.listJobsStock(req.query, req.user));
 });
 
 export const jobStock = asyncHandler(async (req, res) => {
@@ -105,8 +105,7 @@ export const toOrder = asyncHandler(async (req, res) => {
 });
 
 export const listOrders = asyncHandler(async (req, res) => {
-    const { data, counts } = await orders.listOrders(req.query, req.user);
-    successResponse(res, { data, counts });
+    successResponse(res, await orders.listOrders(req.query, req.user));
 });
 
 export const getOrder = asyncHandler(async (req, res) => {
@@ -132,6 +131,25 @@ export const approveOrder = asyncHandler(async (req, res) => {
 
 export const sendOrder = asyncHandler(async (req, res) => {
     successResponse(res, { data: await orders.sendOrder(req.params.id, req.body, req.user) });
+});
+
+// The supplier's link (no sign-in): the token is the whole authority.
+export const publicOrder = asyncHandler(async (req, res) => {
+    res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+    successResponse(res, { data: await orders.getPublicOrder(req.params.token) });
+});
+
+export const respondOrder = asyncHandler(async (req, res) => {
+    res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+    successResponse(res, { data: await orders.respondToOrder(req.params.token, req.body) });
+});
+
+export const reopenOrder = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await orders.reopenOrder(req.params.id, req.user) });
+});
+
+export const orderLink = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await orders.orderLink(req.params.id, req.user) });
 });
 
 export const orderStatus = asyncHandler(async (req, res) => {

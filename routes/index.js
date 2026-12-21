@@ -15,6 +15,8 @@ import quoteApprovalRoutes from "./quoteApprovalRoutes.js";
 import supplierRoutes from "./supplierRoutes.js";
 import collaborationRoutes from "./collaborationRoutes.js";
 import dnspNetworkRoutes from "./dnspNetworkRoutes.js";
+import crewRoutes from "./crewRoutes.js";
+import constructionRoutes from "./constructionRoutes.js";
 import inboundLeadRoutes from "./inboundLeadRoutes.js";
 import integrationRoutes from "./integrationRoutes.js";
 import inventoryRoutes from "./inventoryRoutes.js";
@@ -50,6 +52,8 @@ router.use("/quote-approvals", quoteApprovalRoutes); // the Senior Sales approva
 router.use("/suppliers", supplierRoutes); // suppliers and supplier credit
 router.use("/collaboration", collaborationRoutes);
 router.use("/dnsp-networks", dnspNetworkRoutes);
+router.use("/crews", crewRoutes);
+router.use("/construction", constructionRoutes); // a job's construction record, customer slots and crew & dates
 router.use("/inbound-leads", inboundLeadRoutes); // the lead inbox (ad-platform leads awaiting review)
 router.use("/integrations", integrationRoutes); // lead connections (admin)
 router.use("/inventory", inventoryRoutes); // products, stock, warehouses, job reservations, purchase orders, the quote price list

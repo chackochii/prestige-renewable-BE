@@ -38,6 +38,7 @@ export const allocationsForJob = (po, opportunityId) =>
 export const purchaseOrdersForJobs = async (opportunityIds, { transaction = null, where = {} } = {}) => {
     const ids = [...new Set((opportunityIds ?? []).map(Number).filter(Boolean))];
     if (!ids.length) return [];
+    const wanted = new Set(ids);
     const links = await PurchaseOrderJob.findAll({ where: { opportunityId: { [Op.in]: ids } }, attributes: ["purchaseOrderId", "opportunityId"], transaction });
     const linked = new Map();
     for (const link of links) {
@@ -49,33 +50,13 @@ export const purchaseOrdersForJobs = async (opportunityIds, { transaction = null
     const orders = await PurchaseOrder.findAll({ where: { ...where, [Op.or]: or }, order: [["id", "ASC"]], transaction });
     for (const po of orders) {
         const covered = po.opportunityId ? [po.opportunityId] : [...(linked.get(po.id) ?? [])];
-        po.coveredJobIds = covered.filter((id) => ids.includes(Number(id)));
+        po.coveredJobIds = covered.filter((id) => wanted.has(Number(id)));
     }
     return orders;
 };
 
-/**
- * One job's stock picture, line by line, for the material lines of its BOQ
- * that are products: { lines: [{ key, product, needed, issued, reserved,
- * onOrder, toOrder, status }], ready, reservations, orders }. Issued stock
- * counts against the job's lines of that product in BOQ order.
- */
-export const jobStockStatus = async (opportunity, boqLines = [], { transaction = null, products: known = null, orders: knownOrders = null } = {}) => {
-    const products = known ?? (await productsForLines(boqLines, { transaction }));
-    const productIds = [...new Set([...products.values()].map((p) => p.id))];
-    const [reservations, movements, orders, requests] = await Promise.all([
-        StockReservation.findAll({ where: { opportunityId: opportunity.id, status: { [Op.ne]: "released" } }, transaction }),
-        productIds.length
-            ? StockMovement.findAll({
-                  where: { opportunityId: opportunity.id, equipmentId: { [Op.in]: productIds }, kind: { [Op.in]: ["issue", "return"] }, status: "posted" },
-                  attributes: ["equipmentId", "quantity"],
-                  transaction,
-              })
-            : [],
-        knownOrders ?? purchaseOrdersForJobs([opportunity.id], { transaction }),
-        StockRequest.findAll({ where: { opportunityId: opportunity.id, status: "open" }, transaction }),
-    ]);
-
+/** jobStockStatus's arithmetic, over rows already loaded for this one job. */
+const statusFrom = (opportunityId, boqLines, { products, reservations, movements, orders, requests }) => {
     const issuedPool = new Map(); // product id → issued net (issues are negative movements)
     for (const m of movements) issuedPool.set(m.equipmentId, q3((issuedPool.get(m.equipmentId) ?? 0) - qtyOf(m.quantity)));
     const reservedByKey = new Map();
@@ -83,7 +64,7 @@ export const jobStockStatus = async (opportunity, boqLines = [], { transaction =
     const onOrderByKey = new Map();
     for (const po of orders) {
         if (!OPEN_PO_STATUSES.includes(po.status)) continue;
-        for (const alloc of allocationsForJob(po, opportunity.id)) onOrderByKey.set(alloc.boqKey, q3((onOrderByKey.get(alloc.boqKey) ?? 0) + remainingOf(alloc)));
+        for (const alloc of allocationsForJob(po, opportunityId)) onOrderByKey.set(alloc.boqKey, q3((onOrderByKey.get(alloc.boqKey) ?? 0) + remainingOf(alloc)));
     }
 
     // Asked of Inventory and not yet on an order.
@@ -128,10 +109,96 @@ export const jobStockStatus = async (opportunity, boqLines = [], { transaction =
     };
 };
 
+/**
+ * One job's stock picture, line by line, for the material lines of its BOQ
+ * that are products: { lines: [{ key, product, needed, issued, reserved,
+ * onOrder, toOrder, status }], ready, reservations, orders }. Issued stock
+ * counts against the job's lines of that product in BOQ order.
+ */
+export const jobStockStatus = async (opportunity, boqLines = [], { transaction = null, products: known = null, orders: knownOrders = null } = {}) => {
+    const products = known ?? (await productsForLines(boqLines, { transaction }));
+    const productIds = [...new Set([...products.values()].map((p) => p.id))];
+    const [reservations, movements, orders, requests] = await Promise.all([
+        StockReservation.findAll({ where: { opportunityId: opportunity.id, status: { [Op.ne]: "released" } }, transaction }),
+        productIds.length
+            ? StockMovement.findAll({
+                  where: { opportunityId: opportunity.id, equipmentId: { [Op.in]: productIds }, kind: { [Op.in]: ["issue", "return"] }, status: "posted" },
+                  attributes: ["equipmentId", "quantity"],
+                  transaction,
+              })
+            : [],
+        knownOrders ?? purchaseOrdersForJobs([opportunity.id], { transaction }),
+        StockRequest.findAll({ where: { opportunityId: opportunity.id, status: "open" }, transaction }),
+    ]);
+    return statusFrom(opportunity.id, boqLines, { products, reservations, movements, orders, requests });
+};
+
+/** Rows grouped by the job they belong to → Map(job id → [row]). */
+const byJob = (rows) => {
+    const out = new Map();
+    for (const row of rows) {
+        if (!out.has(row.opportunityId)) out.set(row.opportunityId, []);
+        out.get(row.opportunityId).push(row);
+    }
+    return out;
+};
+
+/**
+ * jobStockStatus for many jobs at once, in the same handful of queries however
+ * many there are: jobs [{ id, boq }] → Map(job id → status).
+ */
+export const jobStockStatuses = async (jobs = [], { transaction = null } = {}) => {
+    const out = new Map();
+    if (!jobs.length) return out;
+    const ids = jobs.map((job) => job.id);
+    // Line keys repeat from job to job, so the products are matched under job-and-key.
+    const keyFor = (jobId, key) => `${jobId}\n${key}`;
+    const found = await productsForLines(
+        jobs.flatMap((job) => (job.boq ?? []).map((line) => line && { ...line, key: keyFor(job.id, line.key) })),
+        { transaction }
+    );
+    const productIds = [...new Set([...found.values()].map((p) => p.id))];
+    const [reservations, movements, orders, requests] = await Promise.all([
+        StockReservation.findAll({ where: { opportunityId: { [Op.in]: ids }, status: { [Op.ne]: "released" } }, transaction }),
+        productIds.length
+            ? StockMovement.findAll({
+                  where: { opportunityId: { [Op.in]: ids }, equipmentId: { [Op.in]: productIds }, kind: { [Op.in]: ["issue", "return"] }, status: "posted" },
+                  attributes: ["opportunityId", "equipmentId", "quantity"],
+                  transaction,
+              })
+            : [],
+        purchaseOrdersForJobs(ids, { transaction }),
+        StockRequest.findAll({ where: { opportunityId: { [Op.in]: ids }, status: "open" }, transaction }),
+    ]);
+    const reservationsOf = byJob(reservations);
+    const movementsOf = byJob(movements);
+    const requestsOf = byJob(requests);
+    const ordersOf = byJob(orders.flatMap((po) => po.coveredJobIds.map((opportunityId) => ({ opportunityId: Number(opportunityId), po }))));
+    for (const job of jobs) {
+        const boq = job.boq ?? [];
+        const products = new Map();
+        for (const line of boq) {
+            const product = line && found.get(keyFor(job.id, line.key));
+            if (product) products.set(line.key, product);
+        }
+        out.set(
+            job.id,
+            statusFrom(job.id, boq, {
+                products,
+                reservations: reservationsOf.get(job.id) ?? [],
+                movements: movementsOf.get(job.id) ?? [],
+                orders: (ordersOf.get(job.id) ?? []).map((entry) => entry.po),
+                requests: requestsOf.get(job.id) ?? [],
+            })
+        );
+    }
+    return out;
+};
+
 /** Free stock (on hand less reserved) per product across a unit's active warehouses → Map(product id → { onHand, reserved, available, reorderLevel }). */
-export const unitStockTotals = async (businessUnitId, productIds = null, { transaction = null } = {}) => {
+export const unitStockTotals = async (businessUnitId, productIds = null, { transaction = null, warehouseId = null } = {}) => {
     const levels = await StockLevel.findAll({
-        where: productIds ? { equipmentId: { [Op.in]: productIds } } : {},
+        where: { ...(productIds ? { equipmentId: { [Op.in]: productIds } } : {}), ...(warehouseId ? { warehouseId } : {}) },
         include: [{ model: Warehouse, as: "warehouse", attributes: ["id", "businessUnitId", "isActive"], where: { businessUnitId, isActive: true }, required: true }],
         transaction,
     });
@@ -147,11 +214,14 @@ export const unitStockTotals = async (businessUnitId, productIds = null, { trans
     return totals;
 };
 
+const supplyWhere = (businessUnitId) => ({ businessUnitId, stage: { [Op.in]: SUPPLY_STAGES }, lifecycle: "Active" });
+const BRIEF_FIELDS = ["id", "number", "stage", "businessUnitId", "customerLegalName", "customerTradingName", "siteSuburb", "operationalCoordinatorId"];
+
 /** The unit's jobs still being supplied, with their procurement records: [{ opportunity, row }]. */
 export const supplyJobs = async (businessUnitId, { transaction = null } = {}) => {
     const jobs = await Opportunity.findAll({
-        where: { businessUnitId, stage: { [Op.in]: SUPPLY_STAGES }, lifecycle: "Active" },
-        attributes: ["id", "number", "stage", "businessUnitId", "customerLegalName", "customerTradingName", "siteSuburb", "operationalCoordinatorId"],
+        where: supplyWhere(businessUnitId),
+        attributes: BRIEF_FIELDS,
         order: [["id", "ASC"]],
         transaction,
     });
@@ -159,6 +229,26 @@ export const supplyJobs = async (businessUnitId, { transaction = null } = {}) =>
     const rows = await ProcurementJob.findAll({ where: { opportunityId: { [Op.in]: jobs.map((j) => j.id) } }, transaction });
     const rowOf = new Map(rows.map((r) => [r.opportunityId, r]));
     return jobs.filter((j) => rowOf.has(j.id)).map((opportunity) => ({ opportunity, row: rowOf.get(opportunity.id) }));
+};
+
+/** The same jobs, one page of them: { rows: [ProcurementJob with .opportunity], count }. */
+export const supplyJobsPage = (businessUnitId, { offset, limit }) =>
+    ProcurementJob.findAndCountAll({
+        attributes: ["id", "opportunityId", "boq"],
+        include: [{ model: Opportunity, as: "opportunity", required: true, attributes: BRIEF_FIELDS, where: supplyWhere(businessUnitId) }],
+        order: [["opportunityId", "ASC"]],
+        offset,
+        limit,
+    });
+
+/** The same jobs, all of them, named only — for pickers that need no stock figures. */
+export const supplyJobBriefs = async (businessUnitId) => {
+    const rows = await ProcurementJob.findAll({
+        attributes: ["opportunityId"],
+        include: [{ model: Opportunity, as: "opportunity", required: true, attributes: BRIEF_FIELDS, where: supplyWhere(businessUnitId) }],
+        order: [["opportunityId", "ASC"]],
+    });
+    return rows.map((row) => jobBrief(row.opportunity));
 };
 
 export const jobBrief = (opportunity) => ({

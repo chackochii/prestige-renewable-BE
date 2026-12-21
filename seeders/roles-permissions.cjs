@@ -130,7 +130,6 @@ const GRANTS = {
         ...of("admin", "read", "approve"),
         ...of("dashboards", "read"),
         ...of("marketing", "read", "approve"),
-        ...of("inventory", "read", "approve"),
         "admin.export",
         "pricing.cost.read", "equipment.update", "suppliers.credit.manage",
         ...of("loans", "read", "update", "delete"),
@@ -147,13 +146,11 @@ const GRANTS = {
         ...of("admin", "read"),
         ...of("dashboards", "read"),
         ...of("marketing", "read", "update", "delete", "approve"),
-        ...of("inventory", "read"),
         "pricing.cost.read", "equipment.update", "suppliers.credit.manage",
         ...of("loans", "create", "read", "update"),
         "quotes.approve", "activity.read",
     ],
     SREP: [
-        ...of("inventory", "read"),
         ...of("leads", "create", "read", "update"),
         ...of("estimation", "read"),
         ...of("approvals", "read"),
@@ -166,7 +163,6 @@ const GRANTS = {
     ],
     // A senior rep: a rep's grants, plus reassigning leads and approving quotes.
     SSREP: [
-        ...of("inventory", "read"),
         ...of("leads", "create", "read", "update", "approve"),
         ...of("estimation", "read"),
         ...of("approvals", "read"),
@@ -179,7 +175,6 @@ const GRANTS = {
         "quotes.approve",
     ],
     DEST: [
-        ...of("inventory", "read"),
         ...of("leads", "read"),
         ...of("estimation", "create", "read", "update"),
         ...of("approvals", "create", "read", "update"),
@@ -188,7 +183,7 @@ const GRANTS = {
         ...of("dashboards", "read"),
     ],
     BOM: [
-        ...of("inventory", "create", "read", "update"),
+        ...of("inventory", "create", "read", "update", "delete", "approve"),
         ...of("leads", "read"),
         ...of("estimation", "read"),
         ...of("approvals", "create", "read", "update"),
@@ -200,7 +195,6 @@ const GRANTS = {
         "pricing.cost.read", "equipment.update", "suppliers.credit.manage", "loans.read", "activity.read",
     ],
     OPC: [
-        ...of("inventory", "create", "read", "update"),
         ...of("leads", "read"),
         ...of("estimation", "read"),
         ...of("approvals", "create", "read", "update"),
@@ -211,21 +205,18 @@ const GRANTS = {
         ...of("dashboards", "read"),
     ],
     SITEOM: [
-        ...of("inventory", "read", "update"),
         ...of("procurement", "read"),
         ...of("construction", "create", "read", "update", "approve"),
         ...of("warranty", "create", "read", "update"),
         ...of("dashboards", "read"),
     ],
     CREW: [
-        ...of("inventory", "read"),
         ...of("procurement", "read"),
         ...of("construction", "read"),
         "construction.checklists.update",
         ...of("warranty", "read"),
     ],
     PROC: [
-        ...of("inventory", "create", "read", "update", "delete", "approve"),
         ...of("estimation", "read"),
         ...of("approvals", "read"),
         ...of("procurement", "create", "read", "update", "approve"),
@@ -235,7 +226,6 @@ const GRANTS = {
         "pricing.cost.read", "equipment.update",
     ],
     FIN: [
-        ...of("inventory", "read"),
         ...of("leads", "read"),
         ...of("estimation", "read"),
         ...of("approvals", "read"),
@@ -253,7 +243,6 @@ const GRANTS = {
         ...of("dashboards", "read"),
     ],
     OMM: [
-        ...of("inventory", "read"),
         ...of("construction", "read"),
         ...of("warranty", "create", "read", "update", "approve"),
         ...of("dashboards", "read"),

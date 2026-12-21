@@ -232,7 +232,7 @@ export const listCampaigns = async (query = {}, actor) => {
         where[Op.or] = ["name", "channel", "audience", "objective"].map((field) => ({ [field]: { [Op.iLike]: like } }));
     }
     const [rows, countRows] = await Promise.all([
-        Campaign.findAll({ where, include: PEOPLE, order: [["createdAt", "DESC"], ["id", "DESC"]], limit: 500 }),
+        Campaign.findAll({ where, include: PEOPLE, order: [["createdAt", "DESC"], ["id", "DESC"]] }),
         Campaign.findAll({
             where: { businessUnitId },
             attributes: ["status", [sequelize.fn("COUNT", sequelize.col("id")), "count"]],

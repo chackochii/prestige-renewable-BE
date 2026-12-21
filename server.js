@@ -5,6 +5,7 @@ import { startSlaWatcher } from "./modules/notification/service/slaWatcher.js";
 import { startLeadSyncWatcher } from "./modules/lead/service/leadSyncWatcher.js";
 import { closeAllStreams, startStreamBus, stopStreamBus } from "./modules/notification/service/notificationStream.js";
 import logger from "./utils/logger.js";
+import { describeError } from "./utils/describeError.js";
 
 const PORT = process.env.PORT || 8000;
 const BACKEND_URL = process.env.BACKEND_URL || `http://localhost:${PORT}`;
@@ -45,7 +46,7 @@ const shutdown = async (reason, exitCode = 0) => {
         }
         await sequelize.close();
     } catch (err) {
-        logger.error(`Error during shutdown: ${err.stack ?? err.message}`);
+        logger.error(`Error during shutdown: ${describeError(err)}`);
         exitCode = exitCode || 1;
     }
     // The winston file transports flush on the next tick; give them it.
@@ -60,10 +61,10 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 // process in an unknown state, so log it and exit — the process manager
 // (systemd, pm2, Docker restart policy) starts a clean one.
 process.on("unhandledRejection", (reason) => {
-    logger.error(`Unhandled promise rejection: ${reason?.stack ?? reason}`);
+    logger.error(`Unhandled promise rejection: ${describeError(reason)}`);
 });
 process.on("uncaughtException", (err) => {
-    logger.error(`Uncaught exception: ${err.stack ?? err.message}`);
+    logger.error(`Uncaught exception: ${describeError(err)}`);
     shutdown("uncaughtException", 1);
 });
 
@@ -86,6 +87,6 @@ const start = async () => {
 };
 
 start().catch((err) => {
-    logger.error(`Startup failed: ${err.stack ?? err.message}`);
+    logger.error(`Startup failed: ${describeError(err)}`);
     shutdown("startup failed", 1);
 });

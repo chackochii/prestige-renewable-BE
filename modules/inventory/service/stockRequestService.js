@@ -54,7 +54,7 @@ export const createRequest = async (opportunityId, body = {}, actor) => {
     const job = await Opportunity.findByPk(parseId(opportunityId, "job (opportunity) id"));
     if (!job || !canAccessUnit(actor, job.businessUnitId)) throw httpError(404, "Job not found");
     const row = await ProcurementJob.findOne({ where: { opportunityId: job.id } });
-    if (!row) throw httpError(409, `${job.number} has no materials list yet — it gets one when it reaches procurement`);
+    if (!row) throw httpError(409, `${job.number} has no materials list yet — it gets one when it reaches product allocation`);
     if (!body.boqKey) throw httpError(400, "Say which BOQ line (boqKey)");
     const quantity = positiveQty(body.quantity);
     const created = await db.sequelize.transaction(async (transaction) => {
@@ -76,7 +76,7 @@ export const createRequest = async (opportunityId, body = {}, actor) => {
             await notify({
                 event: "inventory.stock_request",
                 title: `Stock requested for ${job.number}: ${productLabel(full.product)}`,
-                body: `${actor?.name ?? "Procurement"} needs ${q3(quantity)} ${stockUnitOf(full.product)} that no warehouse can cover. Open Inventory → To order to order it.`,
+                body: `${actor?.name ?? "Product Allocation"} needs ${q3(quantity)} ${stockUnitOf(full.product)} that no warehouse can cover. Open Procurement → To order to order it.`,
                 userIds: holders.map((u) => u.id),
                 businessUnitId: job.businessUnitId,
                 opportunity: job,

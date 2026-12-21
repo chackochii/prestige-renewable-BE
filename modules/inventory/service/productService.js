@@ -44,22 +44,32 @@ const withStock = (item, totals, showCost) => {
                   reorderLevel: t.reorderLevel,
                   low: t.reorderLevel !== null && t.available <= t.reorderLevel,
                   out: t.available <= 0,
-                  ...(showCost && item.cost !== null && item.cost !== undefined ? { value: Math.round(t.onHand * item.cost * 100) / 100 } : {}),
+                  // What the stock on hand sells for: the selling price × on hand.
+                  ...(item.salesPrice !== null && item.salesPrice !== undefined ? { value: Math.round(t.onHand * item.salesPrice * 100) / 100 } : {}),
               }
             : null,
     };
 };
 
 /**
- * ?businessUnitId= &search= &categoryId= &lowStock=1 &includeInactive=1 &page= &pageSize=
+ * ?businessUnitId= &search= &categoryId= &warehouseId= &lowStock=1 &includeInactive=1 &page= &pageSize=
  * → products with the unit's stock (on hand, reserved, available, low).
  */
 export const listProducts = async (query = {}, actor, { showCost = false } = {}) => {
     const businessUnitId = unitOf(query);
     assertUnitAccess(actor, businessUnitId);
     const lowOnly = query.lowStock === "1" || query.lowStock === "true";
-    const result = await listEquipment({ ...query, ...(lowOnly ? { page: 1, pageSize: 200 } : {}) }, { showCost });
-    const totals = await unitStockTotals(businessUnitId, result.data.map((p) => p.id));
+    // ?warehouseId= - only the products this warehouse holds, with its own stock figures.
+    let warehouseId = null;
+    let held = null;
+    if (query.warehouseId !== undefined && query.warehouseId !== "") {
+        warehouseId = parseId(query.warehouseId, "warehouse id");
+        const warehouse = await Warehouse.findOne({ where: { id: warehouseId, businessUnitId }, attributes: ["id"] });
+        if (!warehouse) throw httpError(400, "That warehouse is not in this business unit");
+        held = (await StockLevel.findAll({ where: { warehouseId, onHand: { [Op.gt]: 0 } }, attributes: ["equipmentId"], raw: true })).map((l) => l.equipmentId);
+    }
+    const result = await listEquipment({ ...query, ...(held ? { equipmentIds: held } : {}), ...(lowOnly ? { page: 1, pageSize: 200 } : {}) }, { showCost });
+    const totals = await unitStockTotals(businessUnitId, result.data.map((p) => p.id), { warehouseId });
     let data = result.data.map((item) => withStock(item, totals, showCost));
     if (lowOnly) data = data.filter((p) => p.stock?.low || p.stock?.out);
     // Summary across every product of the unit (not just this page).
@@ -249,7 +259,7 @@ export const productForQuoteKey = async (itemKey) => {
     return Equipment.findByPk(Number(match[1]));
 };
 
-/** The Inventory page's figures: ?businessUnitId= → products, low stock, pending write-offs, open and awaiting orders, and (with costs) stock value. */
+/** The Inventory page's figures: ?businessUnitId= → products, low stock, pending write-offs, open and awaiting orders, and stock value (selling price × on hand). */
 export const inventorySummary = async (query = {}, actor, { showCost = false } = {}) => {
     const businessUnitId = unitOf(query);
     assertUnitAccess(actor, businessUnitId);
@@ -267,12 +277,12 @@ export const inventorySummary = async (query = {}, actor, { showCost = false } =
         db.PurchaseOrder.count({ where: { businessUnitId, source: "inventory", status: "draft", approvedAt: null } }),
     ]);
     let stockValue;
-    if (showCost && totals.size) {
+    if (totals.size) {
         const rows = await Equipment.findAll({
             where: { id: { [Op.in]: [...totals.keys()] } },
             include: [{ model: EquipmentSupplierPrice, as: "supplierPrices", include: [{ model: Supplier, as: "supplier", attributes: ["id", "name", "isActive"] }] }],
         });
-        stockValue = Math.round(rows.reduce((s, row) => s + (totals.get(row.id)?.onHand ?? 0) * (pricingOf(row).cost ?? 0), 0) * 100) / 100;
+        stockValue = Math.round(rows.reduce((s, row) => s + (totals.get(row.id)?.onHand ?? 0) * (pricingOf(row).salesPrice ?? 0), 0) * 100) / 100;
     }
-    return { products, lowStock: low, outOfStock: out, pendingWriteOffs, openOrders, awaitingApproval, ...(showCost ? { stockValue: stockValue ?? 0 } : {}) };
+    return { products, lowStock: low, outOfStock: out, pendingWriteOffs, openOrders, awaitingApproval, stockValue: stockValue ?? 0 };
 };

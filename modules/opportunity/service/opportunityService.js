@@ -358,11 +358,12 @@ const totalsFor = async (where) => {
  * Board is 1–5, the Jobs Board 6 on), lifecycle, qualification, ownerId,
  * authorId (who captured it), status (the pipeline card's), hasBill (1 = an
  * electricity bill is uploaded, 0 = none), hasQuote (1 = a quote has been
- * started, 0 = none), search.
+ * started, 0 = none), referred (1 = brought in by a registered referrer), search.
+ * sort=stage puts the furthest-on stage first.
  * totals=1 adds the Quotes page's figures across every matching record.
  */
 export const listOpportunities = async (query = {}, actor = null) => {
-    const { businessUnitId, stage, minStage, maxStage, lifecycle, qualification, ownerId, authorId, status, hasBill, hasQuote, search } = query;
+    const { businessUnitId, stage, minStage, maxStage, lifecycle, qualification, ownerId, authorId, status, hasBill, hasQuote, referred, sort, search } = query;
     const where = { businessUnitId: parseId(businessUnitId, "business unit id") };
 
     // A stage somebody cannot read must not reach them as a record, a count or
@@ -397,6 +398,7 @@ export const listOpportunities = async (query = {}, actor = null) => {
     }
     if (hasBill !== undefined && hasBill !== null && hasBill !== "") conditions.push(billCondition(hasBill));
     if (hasQuote !== undefined && hasQuote !== null && hasQuote !== "") conditions.push(quoteCondition(hasQuote));
+    if (referred === "1") conditions.push({ referrerId: { [Op.ne]: null } });
     const matching = searchCondition(search);
     if (matching) conditions.push(matching);
     // The board's owner filter: whoever is carrying the record, which is the
@@ -415,7 +417,7 @@ export const listOpportunities = async (query = {}, actor = null) => {
         Opportunity.findAndCountAll({
             where,
             // Newest first; the id keeps records created in the same instant in a fixed order across pages.
-            order: [["createdAt", "DESC"], ["id", "DESC"]],
+            order: [...(sort === "stage" ? [["stage", "DESC"]] : []), ["createdAt", "DESC"], ["id", "DESC"]],
             limit: paging.limit,
             offset: paging.offset,
         }),
@@ -770,7 +772,8 @@ export const advanceStage = async (id, actor, message = {}) => {
         const proposalVersion = await db.QuoteVersion.findOne({
             where: {
                 opportunityId: opportunity.id,
-                energyProposalId: { [Op.ne]: null },
+                // A final proposal, or a quote PDF the estimator uploaded.
+                [Op.or]: [{ energyProposalId: { [Op.ne]: null } }, { "snapshot.kind": "uploaded_quote" }],
                 ...(message.quoteVersionId ? { id: parseId(message.quoteVersionId, "quoteVersionId") } : {}),
             },
             attributes: ["id"],

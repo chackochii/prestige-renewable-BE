@@ -71,6 +71,9 @@ export const presentPayment = (row) => {
         status,
         receipts: row.receipts ?? [],
         notes: row.notes ?? null,
+        paymentDetails: row.paymentDetails ?? null,
+        acceptance: row.acceptance ?? null,
+        submission: row.submission ?? null,
         createdBy: userBrief(row.createdBy),
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
@@ -100,7 +103,7 @@ const amountsFrom = (payload, current = null) => {
     throw httpError(400, "amountEx (ex GST) or amountInc (inc GST) is required");
 };
 
-const loadPayment = async (id, actor) => {
+export const loadPayment = async (id, actor) => {
     const row = await CustomerPayment.findByPk(parseId(id, "payment id"), { include: INCLUDE });
     if (!row || !canAccessUnit(actor, row.businessUnitId)) throw httpError(404, "Customer payment not found");
     return row;
@@ -215,13 +218,16 @@ export const updatePayment = async (id, payload = {}, actor, ctx) => {
     if (payload.status !== undefined) {
         const status = oneOf(payload.status, ["cancelled", "unpaid"], "status");
         if (status === "cancelled" && receivedOf(row) > 0) throw httpError(409, "Money has been received against this payment — it cannot be cancelled");
+        if (status === "cancelled" && row.submission?.status === "waiting") throw httpError(409, "The customer has sent a receipt for this invoice — check it before cancelling");
         updates.status = status;
     }
     if (!Object.keys(updates).length) throw httpError(400, "No fields provided");
     if (updates.amountInc !== undefined && updates.amountInc < receivedOf(row)) throw httpError(400, `${fmt(receivedOf(row))} has already been received — the amount cannot be less than that`);
+    // An acceptance is of an amount: a changed invoice has to be accepted again.
+    if (updates.amountInc !== undefined && updates.amountInc !== Number(row.amountInc)) updates.acceptance = null;
     await row.update(updates);
     await refreshStatus(row);
-    const changes = diff(before, row.get({ plain: true }), [...Object.keys(updates), "status"]);
+    const changes = diff(before, row.get({ plain: true }), [...Object.keys(updates).filter((key) => key !== "acceptance"), "status"]);
     if (changes)
         await recordActivity({
             actor, ctx, businessUnitId: row.businessUnitId, entityType: "customer_payment", entityId: row.id, entityLabel: labelOf(row),
@@ -230,25 +236,38 @@ export const updatePayment = async (id, payload = {}, actor, ctx) => {
     return getPayment(row.id, actor);
 };
 
-/** { amount, receivedAt?, method?, reference?, note? } → the payment with the receipt added. Overpaying is refused. */
-export const addReceipt = async (id, payload = {}, actor, ctx) => {
+/**
+ * { amount, receivedAt?, method?, reference?, note? } → the payment with the receipt added. Overpaying is refused.
+ * `submissionId` marks the customer's waiting receipt approved in the same write.
+ */
+export const addReceipt = async (id, payload = {}, actor, ctx, { submissionId = null } = {}) => {
     const row = await loadPayment(id, actor);
-    if (row.status === "cancelled") throw httpError(409, "This payment is cancelled");
     const amount = money(payload.amount, "amount", { min: 0.01 });
-    const balance = round2(Number(row.amountInc) - receivedOf(row));
-    if (amount > balance + 0.005) throw httpError(400, `Only ${fmt(balance)} is outstanding on this payment`);
-    const receipt = {
-        id: crypto.randomUUID(),
-        amount,
-        receivedAt: dateOnly(payload.receivedAt, "receivedAt") ?? today(row.businessUnit),
-        method: isBlank(payload.method) ? null : oneOf(payload.method, RECEIPT_METHODS, "method"),
-        reference: optionalText(payload.reference, "reference", 120),
-        note: optionalText(payload.note, "note", 500),
-        recordedById: actor?.id ?? null,
-        recordedBy: actor?.name ?? null,
-        recordedAt: new Date().toISOString(),
-    };
-    await row.update({ receipts: [...(row.receipts ?? []), receipt] });
+    let receipt;
+    let balance;
+    // Locked, so two approvals at once cannot record the same money twice.
+    await db.sequelize.transaction(async (transaction) => {
+        const current = await CustomerPayment.findByPk(row.id, { transaction, lock: transaction.LOCK.UPDATE });
+        if (current.status === "cancelled") throw httpError(409, "This payment is cancelled");
+        if (submissionId && (current.submission?.id !== submissionId || current.submission.status !== "waiting")) throw httpError(409, "That receipt has already been checked");
+        balance = round2(Number(current.amountInc) - receivedOf(current));
+        if (amount > balance + 0.005) throw httpError(400, `Only ${fmt(balance)} is outstanding on this payment`);
+        receipt = {
+            id: crypto.randomUUID(),
+            amount,
+            receivedAt: dateOnly(payload.receivedAt, "receivedAt") ?? today(row.businessUnit),
+            method: isBlank(payload.method) ? null : oneOf(payload.method, RECEIPT_METHODS, "method"),
+            reference: optionalText(payload.reference, "reference", 120),
+            note: optionalText(payload.note, "note", 500),
+            recordedById: actor?.id ?? null,
+            recordedBy: actor?.name ?? null,
+            recordedAt: new Date().toISOString(),
+        };
+        const updates = { receipts: [...(current.receipts ?? []), receipt] };
+        if (submissionId) updates.submission = { ...current.submission, status: "approved", reviewedBy: actor?.name ?? null, reviewedById: actor?.id ?? null, reviewedAt: receipt.recordedAt };
+        await current.update(updates, { transaction });
+    });
+    await row.reload();
     await refreshStatus(row);
     const opportunity = row.opportunity ?? (await Opportunity.findByPk(row.opportunityId));
     const left = round2(balance - amount);

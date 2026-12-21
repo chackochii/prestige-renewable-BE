@@ -66,6 +66,8 @@ router.patch("/purchase-orders/:id", write, inventory.updateOrder); // drafts on
 router.delete("/purchase-orders/:id", remove, inventory.deleteOrder); // drafts only
 router.post("/purchase-orders/:id/approve", approve, inventory.approveOrder); // not by its creator
 router.post("/purchase-orders/:id/send", write, inventory.sendOrder); // approved + every job cleared
+router.post("/purchase-orders/:id/reopen", write, inventory.reopenOrder); // a rejected order back to a draft, to change and send again
+router.post("/purchase-orders/:id/link", write, inventory.orderLink); // the supplier's link, to email a sent order again → the order + linkToken
 router.post("/purchase-orders/:id/status", write, inventory.orderStatus); // { status: confirmed | scheduled, scheduledFor?, eta?, reviewed? }
 router.post("/purchase-orders/:id/receive", write, inventory.receiveOrder); // { lines: [{ lineId, quantity, serials? }], receivedBy?, note? }
 

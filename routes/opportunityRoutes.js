@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
     getAll,
+    summary,
     getOne,
     create,
     update,
@@ -34,6 +35,7 @@ import {
     getQuote,
     getQuoteVersions,
     createQuoteVersion,
+    createUploadedQuoteVersion,
     startQuoteDraft,
     createQuote,
     updateQuote,
@@ -46,6 +48,8 @@ import {
     suggestAiQuote,
     applyAiQuote,
     readAiBill,
+    readExternalQuoteFile,
+    applyExternalQuoteRows,
 } from "../modules/opportunity/controller/opportunityController.js";
 import * as collaboration from "../modules/collaboration/controller/collaborationController.js";
 import * as proposals from "../modules/opportunity/controller/proposalController.js";
@@ -105,6 +109,8 @@ router.get("/export/backups", requirePermission("admin.export"), dataExport.back
 //  - duplicates: check contact details against the unit's active leads.
 router.post("/intake", requirePermission("leads.create"), requireUnitAccess((req) => req.body?.businessUnitId), leadManagement.intake); // { firstName, lastName, address, phone, email, salespersonId | unassignedReason, businessUnitId, …lead fields }
 router.get("/duplicates", read, requireUnitAccess((req) => req.query.businessUnitId), leadManagement.duplicates); // ?businessUnitId=&phone=&email=&excludeId= → { data: [lead], duplicate }
+// The Home page's figures, counted across every record.
+router.get("/summary", read, requireUnitAccess((req) => req.query.businessUnitId), summary); // ?businessUnitId=&closedSince=&idleDays=
 
 // Deny-by-default unit scoping (ADM excepted): a caller only reaches records
 // in the business units they are assigned to. Every /:id/... route below is
@@ -112,7 +118,7 @@ router.get("/duplicates", read, requireUnitAccess((req) => req.query.businessUni
 // permission check — and the two unit-addressed routes check the id they name.
 router.use("/:id", requireOpportunityAccess);
 
-router.get("/", read, requireUnitAccess((req) => req.query.businessUnitId), getAll); // ?businessUnitId=&stage=&minStage=&maxStage=&lifecycle=&status=&hasBill=&hasQuote=&search=&totals=&page=&pageSize=
+router.get("/", read, requireUnitAccess((req) => req.query.businessUnitId), getAll); // ?businessUnitId=&stage=&minStage=&maxStage=&lifecycle=&status=&hasBill=&hasQuote=&search=&referred=&sort=&totals=&page=&pageSize=
 router.post("/", requirePermission("leads.create"), requireUnitAccess((req) => req.body?.businessUnitId), create); // lead payload + businessUnitId
 router.get("/:id", readAny, getOne);
 router.patch("/:id", write, update); // lead fields, all optional
@@ -260,6 +266,7 @@ router.post("/:id/energy-proposals/:proposalId/pdf", proposalWrite, uploadSingle
 router.delete("/:id/energy-proposals/:proposalId", proposalWrite, energyProposals.remove); // drafts only
 
 router.get("/:id/quote/versions", readAny, getQuoteVersions);
+router.post("/:id/quote/versions/upload", estimate, createUploadedQuoteVersion); // { documentId, grandTotal, quoteNumber? } → the version — a quote PDF sent as it is
 router.post("/:id/quote/versions", estimate, createQuoteVersion); // { snapshot, quoteNumber?, grandTotal? } → the version (+ `quote`, now generated); 409 once generated
 router.post("/:id/quote/draft", estimate, startQuoteDraft); // → the quote, a draft again (409 unless generated)
 
@@ -281,6 +288,8 @@ router.delete("/:id/quote/costs/:costId", estimate, deleteQuoteCost);
 // and sent back with the suggest request as `bill`.
 router.post("/:id/quote/ai/bill", estimate, readAiBill); // { documentId } → { document, reading, model } — nothing saved
 router.post("/:id/quote/ai/suggest", estimate, suggestAiQuote); // { instructions?, bill? } → { project, projectType, summary, items, costs, assumptions, checks, dropped, model, energy? } — nothing saved
+router.post("/:id/quote/external/read", estimate, readExternalQuoteFile); // { documentId } → { document, meta, lines, totals, pricesIncludeGst, warnings } — nothing saved (the PDF is uploaded first as an attachment, category "external_quote")
+router.post("/:id/quote/external/apply", estimate, applyExternalQuoteRows); // { mode: replace | add, documentId?, supplier?, quoteNumber?, items: [{ itemKey, brand, quantity, unitPrice, discountPct? }] } → quote
 router.post("/:id/quote/ai/apply", estimate, applyAiQuote); // { mode: replace | add, items: [{ itemKey, brand, quantity }], costs?, project?, projectType?, billDocumentId? } → quote
 
 export default router;

@@ -15,6 +15,8 @@ router.post("/", requirePermission("invoicing.create"), payments.create); // { o
 router.get("/:id", requirePermission("invoicing.read"), payments.getOne);
 router.patch("/:id", requirePermission("invoicing.update"), payments.update); // any create field; status: cancelled | unpaid
 router.post("/:id/receipts", requirePermission("invoicing.update"), payments.addReceipt); // { amount, receivedAt?, method?, reference?, note? }
+router.post("/:id/link", requirePermission("invoicing.update"), payments.createLink); // { paymentDetails? } → { token, url } for the customer's invoice form
+router.post("/:id/submission", requirePermission("invoicing.update"), payments.reviewReceipt); // { decision: approve | reject, amount, receivedAt?, method?, reference?, reason? }
 router.delete("/:id/receipts/:receiptId", requirePermission("invoicing.update"), payments.removeReceipt);
 router.delete("/:id", requirePermission("invoicing.delete"), payments.remove); // only when nothing has been received
 

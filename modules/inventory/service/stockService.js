@@ -24,7 +24,7 @@ import { notify } from "../../notification/service/notificationService.js";
 import { SUPER_ROLE_CODE } from "../../role/service/roleService.js";
 import { recordActivity } from "../../activity/service/activityService.js";
 import { cleanSerials, defaultWarehouse, httpError, loadStockProduct, loadWarehouse, positiveQty, productLabel, q3, stockUnitOf } from "./shared.js";
-import { jobBrief, jobStockStatus, supplyJobs } from "./jobStockService.js";
+import { jobBrief, jobStockStatus, jobStockStatuses, supplyJobBriefs, supplyJobsPage } from "./jobStockService.js";
 
 const { StockLevel, StockMovement, StockReservation, SerialNumber, Warehouse, Equipment, Opportunity, ProcurementJob, PurchaseOrder, User, sequelize } = db;
 
@@ -137,7 +137,7 @@ const checkLowStock = async (productId, warehouseId) => {
         await notify({
             event: "inventory.low_stock",
             title: `Low stock: ${productLabel(level.product)} at ${level.warehouse.name}`,
-            body: `${fmt(free)} ${stockUnitOf(level.product)} free (reorder level ${fmt(level.reorderLevel)}). Order more from Inventory → To order.`,
+            body: `${fmt(free)} ${stockUnitOf(level.product)} free (reorder level ${fmt(level.reorderLevel)}). Order more from Procurement → To order.`,
             userIds: holders.map((u) => u.id),
             businessUnitId: level.warehouse.businessUnitId,
             dedupeKey: `low-stock:${level.id}:${new Date().toISOString().slice(0, 10)}`,
@@ -432,7 +432,7 @@ const loadJobForStock = async (opportunityId, actor, { transaction = null } = {}
     const job = await Opportunity.findByPk(parseId(opportunityId, "job (opportunity) id"), { transaction });
     if (!job || !canAccessUnit(actor, job.businessUnitId)) throw httpError(404, "Job not found");
     const row = await ProcurementJob.findOne({ where: { opportunityId: job.id }, transaction });
-    if (!row) throw httpError(409, `${job.number} has no BOQ yet — it gets one when it reaches procurement & delivery`);
+    if (!row) throw httpError(409, `${job.number} has no BOQ yet — it gets one when it reaches product allocation`);
     return { job, row };
 };
 
@@ -524,7 +524,7 @@ export const reserveFromWarehouses = async (opportunityId, body = {}, actor, ctx
                 const units = await SerialNumber.findAll({ where: { equipmentId: product.id, warehouseId: warehouse.id, status: "in_stock" }, order: [["id", "ASC"]], limit: quantity, transaction });
                 serials = units.map((u) => u.serial);
             }
-            made.push(await issueCore({ product, warehouse, job, quantity, serials, note: `Secured in procurement for ${line.key}`, actor, transaction }));
+            made.push(await issueCore({ product, warehouse, job, quantity, serials, note: `Secured in product allocation for ${line.key}`, actor, transaction }));
         }
     });
     for (const m of made) await checkLowStock(m.equipmentId, m.warehouseId);
@@ -565,7 +565,7 @@ export const returnLineToStock = async (opportunityId, body = {}, actor, ctx) =>
                 serials = units.map((u) => u.serial);
                 for (const unit of units) await unit.update({ status: "in_stock", warehouseId: warehouse.id, opportunityId: null, issuedAt: null }, { transaction });
             }
-            await post({ product, warehouse, kind: "return", quantity: take, opportunityId: job.id, serials, note: `Taken back in procurement from ${line.key}`, actor, transaction });
+            await post({ product, warehouse, kind: "return", quantity: take, opportunityId: job.id, serials, note: `Taken back in product allocation from ${line.key}`, actor, transaction });
             left = q3(left - take);
         }
     });
@@ -747,20 +747,23 @@ export const listSerials = async (query = {}, actor) => {
 export const internal = { post, lockLevel, addSerials, takeSerials, serialsFor, checkLowStock };
 
 /**
- * Inventory → Jobs: ?businessUnitId= → the unit's jobs still being supplied
- * (procurement & construction), each with how much of its BOQ's stock is
- * issued, reserved, on order and still short.
+ * Inventory → Jobs: ?businessUnitId=&page=&pageSize= → the unit's jobs still
+ * being supplied (procurement & construction), a page at a time, each with how
+ * much of its BOQ's stock is issued, reserved, on order and still short.
+ * brief=1 → every one of them, named only (for the movement form's job picker).
  */
 export const listJobsStock = async (query = {}, actor) => {
     const businessUnitId = parseId(query.businessUnitId, "business unit id");
     assertUnitAccess(actor, businessUnitId);
-    const jobs = await supplyJobs(businessUnitId);
-    const out = [];
-    for (const { opportunity, row } of jobs) {
-        const status = await jobStockStatus(opportunity, Array.isArray(row.boq) ? row.boq : []);
+    if (query.brief === "1") return { data: await supplyJobBriefs(businessUnitId) };
+    const paging = pagingOf(query);
+    const { rows, count } = await supplyJobsPage(businessUnitId, paging);
+    const statuses = await jobStockStatuses(rows.map((row) => ({ id: row.opportunityId, boq: Array.isArray(row.boq) ? row.boq : [] })));
+    const data = rows.map((row) => {
+        const status = statuses.get(row.opportunityId);
         const sum = (key) => q3(status.lines.reduce((s, l) => s + l[key], 0));
-        out.push({
-            ...jobBrief(opportunity),
+        return {
+            ...jobBrief(row.opportunity),
             lines: status.lines.length,
             needed: sum("needed"),
             issued: sum("issued"),
@@ -770,7 +773,7 @@ export const listJobsStock = async (query = {}, actor) => {
             toOrder: sum("toOrder"),
             ready: status.ready,
             shortLines: status.lines.filter((l) => l.toOrder > 0).length,
-        });
-    }
-    return out;
+        };
+    });
+    return { data, total: count, page: paging.page, pageSize: paging.pageSize };
 };

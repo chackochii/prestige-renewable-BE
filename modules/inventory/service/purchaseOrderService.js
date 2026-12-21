@@ -15,6 +15,7 @@
 //          "delivered".
 // A request is fulfilled once everything ordered for it has arrived.
 // Every job the order covers gets the step in its history.
+import { pagingOf } from "../../../utils/pagination.js";
 import { Op } from "sequelize";
 import db from "../../../models/index.js";
 import { parseId } from "../../../utils/ids.js";
@@ -23,6 +24,7 @@ import { assertUnitAccess, canAccessUnit } from "../../../utils/unitScope.js";
 import { usersWithPermissionIn } from "../../../utils/permissionHolders.js";
 import { unitYear2 } from "../../../utils/unitTime.js";
 import logger from "../../../utils/logger.js";
+import crypto from "node:crypto";
 import { notify } from "../../notification/service/notificationService.js";
 import { SUPER_ROLE_CODE } from "../../role/service/roleService.js";
 import { assertNotPurchaseOrderSelfApproval } from "../../opportunity/service/approvalPolicy.js";
@@ -121,6 +123,8 @@ export const toOrder = async (query = {}, actor) => {
             reorderLevel: t.reorderLevel,
             suggestedQty: suggested,
             unitCost,
+            // Every supplier's price for it, so the line can be re-assigned to another supplier.
+            prices: (product.supplierPrices ?? []).map((p) => ({ supplierId: p.supplierId, unitCost: round2(p.unitCost) })),
         });
         if (unitCost !== null) {
             groups.get(key).estimatedCost = round2(groups.get(key).estimatedCost + unitCost * suggested);
@@ -136,7 +140,7 @@ export const toOrder = async (query = {}, actor) => {
 
 const ORDER_INCLUDE = [
     { model: Supplier, as: "supplierRecord", attributes: ["id", "code", "name", "email", "phone"] },
-    { model: Warehouse, as: "warehouse", attributes: ["id", "code", "name"] },
+    { model: Warehouse, as: "warehouse", attributes: ["id", "code", "name", "address", "suburb", "state", "postcode"] },
     { model: Opportunity, as: "deliveryJob", attributes: ["id", "number", "siteLine1", "siteSuburb"] },
     { model: Opportunity, as: "opportunity", attributes: ["id", "number"] },
     { model: User, as: "createdBy", attributes: ["id", "name"] },
@@ -161,8 +165,18 @@ export const presentOrder = (po) => {
         deliverTo: po.deliveryJob
             ? { kind: "site", job: { id: po.deliveryJob.id, number: po.deliveryJob.number }, address: [po.deliveryJob.siteLine1, po.deliveryJob.siteSuburb].filter(Boolean).join(", ") || null }
             : po.warehouse
-              ? { kind: "warehouse", warehouse: { id: po.warehouse.id, code: po.warehouse.code, name: po.warehouse.name } }
+              ? {
+                    kind: "warehouse",
+                    warehouse: {
+                        id: po.warehouse.id,
+                        code: po.warehouse.code,
+                        name: po.warehouse.name,
+                        address: [po.warehouse.address, [po.warehouse.suburb, po.warehouse.state, po.warehouse.postcode].filter(Boolean).join(" ")].filter(Boolean).join(", ") || null,
+                    },
+                }
               : null,
+        extras: Array.isArray(po.extras) ? po.extras.map((e) => ({ description: e.description, quantity: Number(e.quantity), unitCost: Number(e.unitCost) || 0 })) : [],
+        supplierResponse: po.supplierResponse ? { decision: po.supplierResponse, at: po.supplierRespondedAt, name: po.supplierResponseName ?? null, note: po.supplierResponseNote ?? null } : null,
         lines: po.source === "inventory" ? lines.map((l) => ({ ...l, remaining: remainingOf(l), lineTotal: round2(Number(l.quantity) * Number(l.unitCost || 0)) })) : [],
         boqKeys: po.source === "job" && Array.isArray(po.lines) ? po.lines : [],
         jobs: po.source === "job" && po.opportunity
@@ -195,7 +209,7 @@ export const getOrder = async (id, actor) => {
     return presentOrder(await PurchaseOrder.findByPk(po.id, { include: ORDER_INCLUDE }));
 };
 
-/** ?businessUnitId= &status= &source= &supplierId= &search= → orders, newest first, with counts per status. */
+/** ?businessUnitId= &status= &source= &supplierId= &search= &page= &pageSize= → one page of orders, newest first, with counts per status. */
 export const listOrders = async (query = {}, actor) => {
     const businessUnitId = parseId(query.businessUnitId, "business unit id");
     assertUnitAccess(actor, businessUnitId);
@@ -207,10 +221,11 @@ export const listOrders = async (query = {}, actor) => {
     if (query.supplierId) where.supplierId = parseId(query.supplierId, "supplier id");
     const term = oneLine(query.search, 80);
     if (term) where[Op.or] = [{ ref: { [Op.iLike]: `%${term}%` } }, { supplier: { [Op.iLike]: `%${term}%` } }];
-    const rows = await PurchaseOrder.findAll({ where, include: ORDER_INCLUDE, order: [["createdAt", "DESC"], ["id", "DESC"]], limit: 300 });
+    const paging = pagingOf(query, { defaultSize: 25, maxSize: 200 });
+    const { rows, count: total } = await PurchaseOrder.findAndCountAll({ where, include: ORDER_INCLUDE, order: [["createdAt", "DESC"], ["id", "DESC"]], limit: paging.limit, offset: paging.offset, distinct: true });
     const counts = await PurchaseOrder.findAll({ where: { businessUnitId }, attributes: ["status", [sequelize.fn("COUNT", sequelize.col("id")), "n"]], group: ["status"], raw: true });
     const awaiting = await PurchaseOrder.count({ where: { businessUnitId, source: "inventory", status: "draft", approvedAt: null } });
-    return { data: rows.map(presentOrder), counts: { ...Object.fromEntries(counts.map((c) => [c.status, Number(c.n)])), awaiting_approval: awaiting } };
+    return { data: rows.map(presentOrder), total, page: paging.page, pageSize: paging.pageSize, counts: { ...Object.fromEntries(counts.map((c) => [c.status, Number(c.n)])), awaiting_approval: awaiting } };
 };
 
 // ---- Raising and editing ---------------------------------------------------------------
@@ -287,6 +302,29 @@ const cleanLines = async (businessUnitId, supplierId, input, previous = [], tran
     return lines;
 };
 
+/**
+ * Additional items - [{ description, quantity, unitCost }]: freight, consumables,
+ * anything that is not a stocked product. Printed on the order and counted in its
+ * total; never received into stock.
+ */
+const cleanExtras = (input) => {
+    if (input === undefined || input === null) return [];
+    if (!Array.isArray(input)) throw httpError(400, "extras must be a list of { description, quantity, unitCost }");
+    if (input.length > 30) throw httpError(400, "At most 30 additional items on one order");
+    return input.map((raw, index) => {
+        const description = oneLine(raw?.description, 200);
+        if (!description) throw httpError(400, `Additional item ${index + 1}: say what it is`);
+        const quantity = positiveQty(raw?.quantity, `Additional item ${index + 1} quantity`);
+        const unitCost = round2(raw?.unitCost === "" || raw?.unitCost === undefined || raw?.unitCost === null ? 0 : raw.unitCost);
+        if (!Number.isFinite(unitCost) || unitCost < 0) throw httpError(400, `Additional item ${index + 1}: the cost must be an amount of 0 or more`);
+        return { description, quantity, unitCost };
+    });
+};
+
+/** The order total, ex GST: product lines plus additional items. */
+const orderAmount = (lines, extras) =>
+    round2(lines.reduce((s, l) => s + l.quantity * l.unitCost, 0) + (extras ?? []).reduce((s, e) => s + Number(e.quantity) * Number(e.unitCost || 0), 0));
+
 /** What an order holds of each stock request moves ordered_qty: called with the lines before and after a change. */
 const syncRequests = async (before, after, transaction) => {
     const sum = (lines) => {
@@ -341,7 +379,8 @@ export const createOrder = async (body = {}, actor) => {
         const delivery = await deliveryFields(body, businessUnitId, actor, transaction);
         if (delivery.deliveryOpportunityId && lines.some((l) => (l.allocations ?? []).some((a) => a.opportunityId !== delivery.deliveryOpportunityId) || q3(l.allocations.reduce((s, a) => s + a.quantity, 0)) < l.quantity))
             throw httpError(400, "A delivery to a job's site carries only that job's goods — allocate every line fully to it, or deliver to a warehouse");
-        const amount = round2(lines.reduce((s, l) => s + l.quantity * l.unitCost, 0));
+        const extras = cleanExtras(body.extras);
+        const amount = orderAmount(lines, extras);
         const created = await PurchaseOrder.create(
             {
                 source: "inventory",
@@ -351,6 +390,7 @@ export const createOrder = async (body = {}, actor) => {
                 supplierId: supplier.id,
                 supplier: supplier.name,
                 lines,
+                extras,
                 amount,
                 ...delivery,
                 eta: body.eta ? String(body.eta).slice(0, 10) : null,
@@ -371,7 +411,7 @@ export const createOrder = async (body = {}, actor) => {
             await notify({
                 event: "inventory.po.approval_needed",
                 title: `Purchase order to approve: ${po.ref} — ${supplier.name}, ${money(po.amount)}`,
-                body: `${actor?.name ?? "Someone"} raised ${po.ref}. Open Inventory → Purchase orders to approve it before it is sent.`,
+                body: `${actor?.name ?? "Someone"} raised ${po.ref}. Open Procurement → Purchase orders to approve it before it is sent.`,
                 userIds: approvers.map((u) => u.id),
                 businessUnitId,
                 dedupeKey: `po-approval:${po.id}`,
@@ -383,10 +423,10 @@ export const createOrder = async (body = {}, actor) => {
     return getOrder(po.id, actor);
 };
 
-/** Drafts only: { supplierId?, lines?, warehouseId? | deliveryOpportunityId?, eta?, notes? }. A change takes the approval away. */
+/** Drafts only: { supplierId?, lines?, extras?, warehouseId? | deliveryOpportunityId?, eta?, notes? }. A change takes the approval away. */
 export const updateOrder = async (id, body = {}, actor) => {
     const before = await loadOrder(id, actor);
-    if (before.source !== "inventory") throw httpError(409, "This order was raised on its job before Inventory — change it from the job's procurement tab");
+    if (before.source !== "inventory") throw httpError(409, "This order was raised on its job before Inventory — change it from the job's product allocation tab");
     if (before.status !== "draft") throw httpError(409, "Only a draft can be changed — this order has gone to the supplier");
     await sequelize.transaction(async (transaction) => {
         const po = await loadOrder(id, actor, { transaction, lock: true });
@@ -399,10 +439,9 @@ export const updateOrder = async (id, body = {}, actor) => {
             Object.assign(fields, { supplierId: supplier.id, supplier: supplier.name });
         }
         if (body.warehouseId !== undefined || body.deliveryOpportunityId !== undefined || body.deliverTo !== undefined) Object.assign(fields, await deliveryFields(body, po.businessUnitId, actor, transaction));
-        if (body.lines !== undefined) {
-            fields.lines = await cleanLines(po.businessUnitId, supplierId, body.lines, productLinesOf(po), transaction);
-            fields.amount = round2(fields.lines.reduce((s, l) => s + l.quantity * l.unitCost, 0));
-        }
+        if (body.lines !== undefined) fields.lines = await cleanLines(po.businessUnitId, supplierId, body.lines, productLinesOf(po), transaction);
+        if (body.extras !== undefined) fields.extras = cleanExtras(body.extras);
+        if (fields.lines || fields.extras) fields.amount = orderAmount(fields.lines ?? productLinesOf(po), fields.extras ?? po.extras ?? []);
         if (body.eta !== undefined) fields.eta = body.eta ? String(body.eta).slice(0, 10) : null;
         if (body.notes !== undefined) fields.notes = multiLine(body.notes, 4000) || null;
         if (!Object.keys(fields).length) throw httpError(400, "Nothing to change");
@@ -417,7 +456,7 @@ export const updateOrder = async (id, body = {}, actor) => {
 
 export const deleteOrder = async (id, actor) => {
     const po = await loadOrder(id, actor);
-    if (po.source !== "inventory") throw httpError(409, "This order was raised on its job — remove it from the job's procurement tab");
+    if (po.source !== "inventory") throw httpError(409, "This order was raised on its job — remove it from the job's product allocation tab");
     if (po.status !== "draft") throw httpError(409, "Only a draft can be removed — an order that has gone to the supplier stays on record");
     const jobIds = (await PurchaseOrderJob.findAll({ where: { purchaseOrderId: po.id }, attributes: ["opportunityId"] })).map((j) => j.opportunityId);
     await sequelize.transaction(async (transaction) => {
@@ -445,20 +484,168 @@ export const approveOrder = async (id, actor) => {
 /** The order sent to the supplier: approved, and not flagged for review. */
 export const sendOrder = async (id, body = {}, actor) => {
     const po = await loadOrder(id, actor);
-    if (po.source !== "inventory") throw httpError(409, "This order was raised on its job — send it from the job's procurement tab");
+    if (po.source !== "inventory") throw httpError(409, "This order was raised on its job — send it from the job's product allocation tab");
     if (po.status !== "draft") throw httpError(409, `${po.ref} has already gone to the supplier`);
     if (!po.approvedAt) throw httpError(409, `${po.ref} needs approval before it is sent`);
     if (po.reviewFlag) throw httpError(409, `${po.ref} is flagged for review since a job's approvals were reopened — check it, then mark it reviewed`);
     const jobIds = (await PurchaseOrderJob.findAll({ where: { purchaseOrderId: po.id }, attributes: ["opportunityId"] })).map((j) => j.opportunityId);
     await po.update({ status: "sent", sentAt: body.sentAt ? new Date(body.sentAt) : new Date() });
     await jobsHistory(jobIds, `Purchase order sent — ${po.ref} to ${po.supplier}, ${money(po.amount)}`, actor);
+    // linkToken: the supplier's link, for the email the sender is about to open.
+    return { ...(await getOrder(po.id, actor)), linkToken: linkTokenFor(await ensureLinkSalt(po)) };
+};
+
+// ---- The supplier's link ---------------------------------------------------------------
+// A short token - "<order id>.<signature>" - the signature a keyed hash of the
+// order and its link_salt, so nothing secret is stored and the same link works
+// every time the order is emailed. A new salt cancels the link.
+
+const LINK_DAYS = 60;
+const linkMac = (po) => {
+    if (!process.env.JWT_SECRET) throw new Error("JWT_SECRET env var is not set");
+    return crypto.createHmac("sha256", process.env.JWT_SECRET).update(`po-link:${po.id}:${po.linkSalt}`).digest("base64url").slice(0, 32);
+};
+export const linkTokenFor = (po) => `${po.id}.${linkMac(po)}`;
+const ensureLinkSalt = async (po) => {
+    if (!po.linkSalt) await po.update({ linkSalt: crypto.randomBytes(12).toString("hex") });
+    return po;
+};
+/** The order a link opens, or null for a bad, cancelled or expired one. */
+const orderFromToken = async (token) => {
+    const [idPart, mac] = String(token || "").split(".");
+    const id = Number(idPart);
+    if (!Number.isInteger(id) || id <= 0 || !mac) return null;
+    const po = await PurchaseOrder.findByPk(id, { include: ORDER_INCLUDE });
+    if (!po || !po.linkSalt || po.source !== "inventory" || po.status === "draft") return null;
+    const expected = Buffer.from(linkMac(po));
+    const given = Buffer.from(mac);
+    if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return null;
+    if (po.sentAt && Date.now() - new Date(po.sentAt).getTime() > LINK_DAYS * 86400000) return null;
+    return po;
+};
+
+/** The supplier link for an order that has gone out - to email it again. */
+export const orderLink = async (id, actor) => {
+    const po = await loadOrder(id, actor);
+    if (po.source !== "inventory") throw httpError(409, "This order was raised on its job - email it from the job's product allocation tab");
+    if (po.status === "draft") throw httpError(409, `${po.ref} has not been sent yet`);
+    await ensureLinkSalt(po);
+    return { ...(await getOrder(po.id, actor)), linkToken: linkTokenFor(po) };
+};
+
+const notFoundLink = () => httpError(404, "This purchase order link is not valid. Please ask us to send it again.");
+
+/**
+ * What the supplier's link opens: the order as the supplier needs it (and for
+ * the page to draw its PDF) - no jobs, customers or approvals - and whether it
+ * still waits for their answer. `state`: open | accepted | rejected | closed.
+ */
+export const getPublicOrder = async (token) => {
+    const po = await orderFromToken(token);
+    if (!po) throw notFoundLink();
+    const order = presentOrder(po);
+    const unit = await BusinessUnit.findByPk(po.businessUnitId);
+    return {
+        number: order.number,
+        state: po.supplierResponse ?? (po.status === "sent" ? "open" : "closed"),
+        sentAt: order.sentAt,
+        createdAt: order.createdAt,
+        eta: order.eta,
+        notes: order.notes,
+        supplier: { name: order.supplier.name, email: order.supplier.email ?? null, phone: order.supplier.phone ?? null },
+        deliverTo: order.deliverTo,
+        lines: order.lines.map((l) => ({ label: l.label ?? null, name: l.name ?? null, sku: l.sku ?? null, quantity: l.quantity, unit: l.unit ?? null })),
+        extras: order.extras.map((x) => ({ description: x.description, quantity: x.quantity })),
+        response: order.supplierResponse,
+        business: { code: unit?.code ?? null, name: unit?.name ?? null, legalName: unit?.legalName ?? null, brand: unit?.brand ?? null },
+    };
+};
+
+/**
+ * The supplier's answer from the link: { decision: accept | reject, name,
+ * note?, deliveryDate? }. Once, while the order waits for it (status "sent").
+ * Accepting confirms the order (and records their delivery date as the ETA);
+ * rejecting needs a reason, releases the stock requests the order covered
+ * (they go back to To order) and marks it rejected. The people who raised and
+ * approved the order are told.
+ */
+export const respondToOrder = async (token, body = {}) => {
+    const found = await orderFromToken(token);
+    if (!found) throw notFoundLink();
+    const decision = body.decision === "accept" ? "accepted" : body.decision === "reject" ? "rejected" : null;
+    if (!decision) throw httpError(400, "decision must be accept or reject");
+    const name = oneLine(body.name, 120);
+    if (!name) throw httpError(400, "Enter your name", [{ field: "name", message: "Enter your name." }]);
+    const note = multiLine(body.note, 2000) || null;
+    if (decision === "rejected" && !note) throw httpError(400, "Say why you are rejecting the order", [{ field: "note", message: "Give a reason." }]);
+    let deliveryDate = null;
+    if (decision === "accepted" && body.deliveryDate) {
+        deliveryDate = String(body.deliveryDate).slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) || Number.isNaN(Date.parse(deliveryDate))) throw httpError(400, "Enter the delivery date as a valid date", [{ field: "deliveryDate", message: "Enter a valid date." }]);
+    }
+
+    let po;
+    await sequelize.transaction(async (transaction) => {
+        po = await PurchaseOrder.findByPk(found.id, { transaction, lock: transaction.LOCK.UPDATE });
+        if (po.supplierResponse) throw httpError(409, `This order has already been ${po.supplierResponse}.`);
+        if (po.status !== "sent") throw httpError(409, "This order is no longer waiting for an answer.");
+        await po.update(
+            {
+                supplierResponse: decision,
+                supplierRespondedAt: new Date(),
+                supplierResponseName: name,
+                supplierResponseNote: note,
+                ...(decision === "accepted" ? { status: "confirmed", confirmedAt: new Date(), ...(deliveryDate ? { eta: deliveryDate } : {}) } : { status: "rejected" }),
+            },
+            { transaction }
+        );
+        if (decision === "rejected") await syncRequests(productLinesOf(po), [], transaction);
+    });
+
+    const jobIds = (await PurchaseOrderJob.findAll({ where: { purchaseOrderId: po.id }, attributes: ["opportunityId"] })).map((j) => j.opportunityId);
+    await jobsHistory(jobIds, `Purchase order ${po.ref} ${decision} by ${po.supplier} (${name})${note ? ` - ${note}` : ""}`, null);
+    try {
+        await notify({
+            event: "inventory.purchase_order.responded",
+            title: `${po.ref} ${decision} by ${po.supplier}`,
+            body: `${name} ${decision === "accepted" ? "accepted" : "rejected"} the order${deliveryDate ? `, delivery ${deliveryDate}` : ""}${note ? `: ${note}` : "."}${decision === "rejected" ? " Its job requests are back on To order." : ""}`,
+            userIds: [po.createdById, po.approvedById].filter(Boolean),
+            businessUnitId: po.businessUnitId,
+        });
+    } catch (err) {
+        logger.warn(`PO ${po.ref}: the answer was saved but nobody could be told - ${err.message}`);
+    }
+    return getPublicOrder(token);
+};
+
+/** A rejected order back to a draft, to change and send again: the answer is cleared and it needs approval once more. */
+export const reopenOrder = async (id, actor) => {
+    const po = await loadOrder(id, actor);
+    if (po.source !== "inventory") throw httpError(409, "Only an order raised in Inventory is reopened here");
+    if (po.status !== "rejected") throw httpError(409, "Only a rejected order is reopened");
+    await sequelize.transaction(async (transaction) => {
+        const locked = await loadOrder(id, actor, { transaction, lock: true });
+        // The stock requests it covered were released on rejection: take them again - refused if another order has taken them since.
+        const input = productLinesOf(locked).map((l) => ({
+            productId: l.productId,
+            quantity: l.quantity,
+            unitCost: l.unitCost,
+            allocations: (l.allocations ?? []).map((a) => ({ requestId: a.requestId, quantity: a.quantity })),
+        }));
+        const lines = await cleanLines(locked.businessUnitId, locked.supplierId, input, [], transaction);
+        await syncRequests([], lines, transaction);
+        await locked.update(
+            { lines, status: "draft", approvedAt: null, approvedById: null, sentAt: null, confirmedAt: null, supplierResponse: null, supplierRespondedAt: null, supplierResponseName: null, supplierResponseNote: null, linkSalt: null },
+            { transaction }
+        );
+    });
     return getOrder(po.id, actor);
 };
 
 /** { status: confirmed | scheduled, scheduledFor?, eta?, reviewed? } — the supplier's confirmation and the delivery slot; reviewed clears a review flag. */
 export const updateOrderStatus = async (id, body = {}, actor) => {
     const po = await loadOrder(id, actor);
-    if (po.source !== "inventory") throw httpError(409, "This order was raised on its job — update it from the job's procurement tab");
+    if (po.source !== "inventory") throw httpError(409, "This order was raised on its job — update it from the job's product allocation tab");
     const fields = {};
     if (body.reviewed === true && po.reviewFlag) fields.reviewFlag = null;
     if (body.eta !== undefined) fields.eta = body.eta ? String(body.eta).slice(0, 10) : null;
@@ -488,7 +675,7 @@ export const updateOrderStatus = async (id, body = {}, actor) => {
  */
 export const receiveOrder = async (id, body = {}, actor, ctx) => {
     const before = await loadOrder(id, actor);
-    if (before.source !== "inventory") throw httpError(409, "This order was raised on its job — record its delivery on the job's procurement tab");
+    if (before.source !== "inventory") throw httpError(409, "This order was raised on its job — record its delivery on the job's product allocation tab");
     if (!["sent", "confirmed", "scheduled"].includes(before.status)) throw httpError(409, before.status === "draft" ? `${before.ref} has not been sent yet` : `${before.ref} is already received in full`);
     if (!Array.isArray(body.lines) || !body.lines.length) throw httpError(400, "Say what arrived (lines: [{ lineId, quantity }])");
     const receivedNow = [];

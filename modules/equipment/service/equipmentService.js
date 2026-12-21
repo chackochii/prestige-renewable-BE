@@ -158,6 +158,12 @@ export const listEquipment = async (query = {}, { showCost = false } = {}) => {
         const ids = (await EquipmentSupplierPrice.findAll({ where: { supplierId }, attributes: ["equipmentId"], raw: true })).map((r) => r.equipmentId);
         where.id = { [Op.in]: ids };
     }
+    // Internal: only these products (e.g. the ones a warehouse holds), narrowed further by the filters above.
+    if (Array.isArray(query.equipmentIds)) {
+        const allowed = new Set(query.equipmentIds);
+        const current = where.id?.[Op.in];
+        where.id = { [Op.in]: (current ? current.filter((id) => allowed.has(id)) : [...allowed]) };
+    }
     const paging = pagingOf(query, { defaultSize: 25, maxSize: 200 });
     const { rows, count } = await Equipment.findAndCountAll({
         where,

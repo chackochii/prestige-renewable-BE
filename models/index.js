@@ -20,6 +20,9 @@ import defineQuoteItem from "../modules/opportunity/model/quoteItem.js";
 import defineQuoteCost from "../modules/opportunity/model/quoteCost.js";
 import defineQuoteVersion from "../modules/opportunity/model/quoteVersion.js";
 import defineDnspNetwork from "../modules/dnsp/model/dnspNetwork.js";
+import defineCrew from "../modules/crew/model/crew.js";
+import defineCrewDay from "../modules/crew/model/crewDay.js";
+import defineConstructionJob from "../modules/construction/model/constructionJob.js";
 import defineEstimate from "../modules/opportunity/model/estimate.js";
 import defineEstimateOption from "../modules/opportunity/model/estimateOption.js";
 import defineProposal from "../modules/opportunity/model/proposal.js";
@@ -88,6 +91,9 @@ db.QuoteItem = defineQuoteItem(sequelize, DataTypes);
 db.QuoteCost = defineQuoteCost(sequelize, DataTypes);
 db.QuoteVersion = defineQuoteVersion(sequelize, DataTypes);
 db.DnspNetwork = defineDnspNetwork(sequelize, DataTypes);
+db.Crew = defineCrew(sequelize, DataTypes);
+db.CrewDay = defineCrewDay(sequelize, DataTypes);
+db.ConstructionJob = defineConstructionJob(sequelize, DataTypes);
 
 // Lead ingestion (ad platforms & ServiceM8)
 db.IntegrationConnection = defineIntegrationConnection(sequelize, DataTypes);
@@ -183,6 +189,9 @@ export const {
     QuoteCost,
     QuoteVersion,
     DnspNetwork,
+    Crew,
+    CrewDay,
+    ConstructionJob,
     IntegrationConnection,
     InboundLead,
     Estimate,

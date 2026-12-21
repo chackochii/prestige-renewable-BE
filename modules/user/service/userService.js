@@ -274,7 +274,6 @@ export const listDirectory = async ({ businessUnitId, department } = {}, actor =
         where: { id: { [Op.in]: ids }, status: "active" },
         attributes: ["id", "name", "title", "roles", "status"],
         order: [["name", "ASC"]],
-        limit: 500,
     });
     return rows
         .map((row) => ({ ...row.get({ plain: true }), departments: departmentsForRoles(row.roles) }))
