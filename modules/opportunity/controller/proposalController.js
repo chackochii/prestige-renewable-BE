@@ -2,6 +2,7 @@
 // through the link in their email (no sign-in — the token is the authority;
 // proposalService decides what it opens).
 
+import { pipeline } from "node:stream/promises";
 import * as proposals from "../service/proposalService.js";
 import * as requotes from "../service/requoteService.js";
 import { getOpportunity } from "../service/opportunityService.js";
@@ -63,6 +64,24 @@ const noStore = (res) => res.set({ "Cache-Control": "no-store", "Referrer-Policy
 export const getPublic = asyncHandler(async (req, res) => {
     noStore(res);
     successResponse(res, { data: await proposals.getPublicProposal(req.params.token) });
+});
+
+// The uploaded quote PDF behind a proposal link, streamed inline.
+export const filePublic = asyncHandler(async (req, res) => {
+    noStore(res);
+    const { doc, file } = await proposals.getPublicProposalFile(req.params.token);
+    res.set({
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(doc.name)}`,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'",
+        ...(file.size !== undefined ? { "Content-Length": String(file.size) } : {}),
+    });
+    try {
+        await pipeline(file.body, res);
+    } catch (err) {
+        if (err.code !== "ERR_STREAM_PREMATURE_CLOSE") throw err;
+    }
 });
 
 export const respondPublic = asyncHandler(async (req, res) => {

@@ -13,10 +13,25 @@ export const NOTIFICATION_EVENTS = {
     "assignment.coordinator": { label: "Operations coordinator assigned", priority: "high" },
     "stage.advanced": { label: "Record moved to the next stage", priority: "medium" },
     "lifecycle.changed": { label: "Record marked won, lost or closed", priority: "medium" },
+    "feedback.received": { label: "A client sent their feedback", priority: "medium" },
     "sla.overdue": { label: "SLA overdue", priority: "high" },
     "lead.captured": { label: "New lead captured", priority: "medium" },
     // An ad-platform lead landed in the inbox (modules/lead/service/inboundLeadService).
     "lead.inbound": { label: "New ad lead waiting in the inbox", priority: "medium" },
+    // Marketing campaign briefs (modules/campaign): sent for approval, and the decision back to the owner.
+    "marketing.campaign.submitted": { label: "Campaign brief waiting for approval", priority: "medium" },
+    "marketing.campaign.decided": { label: "Campaign brief approved or rejected", priority: "medium" },
+    // Inventory (modules/inventory): low stock, write-offs, purchase orders raised from the jobs' needs.
+    "inventory.low_stock": { label: "Stock fell to its reorder level", priority: "medium" },
+    "inventory.write_off.requested": { label: "Stock write-off waiting for approval", priority: "high" },
+    "inventory.write_off.decided": { label: "Stock write-off approved or rejected", priority: "medium" },
+    "inventory.po.approval_needed": { label: "Purchase order waiting for approval", priority: "high" },
+    "construction.prestart.crew_approved": { label: "The crew approved part of the pre-start pack", priority: "medium" },
+    "construction.crewform.submitted": { label: "The crew submitted their install form", priority: "medium" },
+    "construction.dates.picked": { label: "The customer chose their available dates", priority: "medium" },
+    "inventory.purchase_order.responded": { label: "Supplier accepted or rejected a purchase order", priority: "high" },
+    "inventory.purchase_order.received": { label: "Materials arrived for a job", priority: "medium" },
+    "inventory.stock_request": { label: "Product Allocation asked Inventory for stock", priority: "medium" },
     "estimation.on_hold": { label: "Estimation sent back to sales", priority: "high" },
     "estimation.site_visit": { label: "Pre-site inspection needed", priority: "medium" },
     "lead.changed": { label: "Lead details changed after handover", priority: "high" },
@@ -51,13 +66,13 @@ export const NOTIFICATION_EVENTS = {
     "approvals.rejected": { label: "An approval was not given — back with sales", priority: "high" },
     // Raised twice on the way out: every approval complete (the coordinator and
     // owners: ready to send), then Send to Procurement (procurement: start).
-    "approvals.complete": { label: "All approvals complete — send to / start procurement", priority: "high" },
+    "approvals.complete": { label: "All approvals complete — send to / start product allocation", priority: "high" },
     "approvals.returned": { label: "Job sent back from approvals to estimation or sales", priority: "high" },
     "approvals.reopened": { label: "Approvals reopened — purchase orders to review", priority: "high" },
     "approvals.review_needed": { label: "Approval revoked or expired after the job moved on", priority: "high" },
 
     // Procurement & delivery, stage 6 (modules/opportunity/service/procurementService).
-    "procurement.started": { label: "Job entered procurement — BOQ to verify", priority: "high" },
+    "procurement.started": { label: "Job entered product allocation — BOQ to verify", priority: "high" },
     // The quotes are in and the variation needs approving: the coordinator
     // sends each approver a request (collaboration, kind "approval")...
     "procurement.variation.approvals_needed": { label: "Price variation — approvals to request", priority: "high" },
@@ -94,6 +109,8 @@ export const NOTIFICATION_EVENTS = {
     "loan.reply": { label: "Reply on a finance application", priority: "medium" },
 
     // Customer payments (modules/finance/service/customerPaymentService).
+    "customer_payment.accepted": { label: "Customer accepted an invoice", priority: "low" },
+    "customer_payment.receipt_submitted": { label: "Customer sent a payment receipt to check", priority: "high" },
     "customer_payment.received": { label: "Customer payment received", priority: "low" },
     "customer_payment.overdue": { label: "Customer payment overdue", priority: "high" },
 

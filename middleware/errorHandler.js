@@ -1,4 +1,5 @@
 import logger from "../utils/logger.js";
+import { describeError } from "../utils/describeError.js";
 import { redactUrl } from "../utils/redact.js";
 
 // Postgres SQLSTATE codes for errors caused by the request's data rather than
@@ -66,7 +67,7 @@ export const errorHandler = (err, req, res, next) => {
 
     err = translateError(err);
     const expected = Boolean(err.status);
-    if (!expected) logger.error(`[${req.method} ${redactUrl(req.originalUrl)}] ${err.stack ?? err.message}`);
+    if (!expected) logger.error(`[${req.method} ${redactUrl(req.originalUrl)}] ${describeError(err)}`);
 
     return res.status(err.status ?? 500).json({
         success: false,

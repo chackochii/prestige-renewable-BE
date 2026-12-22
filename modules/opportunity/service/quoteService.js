@@ -1,5 +1,6 @@
 // The quote built at the estimation stage: one per opportunity, line items
-// priced from the catalog (copied at add time) and additional costs. Totals
+// priced from the inventory price list (copied at add time; itemKey
+// "product:<id>" names the product) and additional costs. Totals
 // and GST are derived by the client — nothing here stores a total.
 //
 // Its life: a `draft` while it is built (every edit is saved as it is made),
@@ -16,8 +17,9 @@ import { PROJECT_TYPES, TAX_TREATMENTS } from "../model/quote.js";
 import { COST_CALC_TYPES, COST_KINDS } from "../model/quoteCost.js";
 import { recordSystemEvent } from "./leadWorkflowService.js";
 import { statusByVersion } from "./quoteApprovalService.js";
+import { productForQuoteKey } from "../../inventory/service/productService.js";
 
-const { Opportunity, BusinessUnit, Quote, QuoteItem, QuoteCost, QuoteVersion, CatalogItem, User, sequelize } = db;
+const { Opportunity, BusinessUnit, Quote, QuoteItem, QuoteCost, QuoteVersion, User, sequelize } = db;
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -243,8 +245,8 @@ const itemFields = async (payload, { partial = false } = {}) => {
     if (has("itemName") || !partial) {
         fields.itemName = text(payload.itemName, 255);
         if (!fields.itemName && fields.itemKey) {
-            const catalog = await CatalogItem.findOne({ where: { key: fields.itemKey } });
-            fields.itemName = catalog?.name || "";
+            const product = await productForQuoteKey(fields.itemKey);
+            fields.itemName = product?.name || "";
         }
         if (!fields.itemName) throw httpError(400, "itemName is required");
     }
@@ -364,14 +366,17 @@ export const removeCost = async (id, costId) => {
 // server owns the version number so two people generating at once cannot
 // collide. Generating also locks the quote (status → generated).
 
+// A version that is a file of its own — a Solar + BESS proposal or an uploaded quote PDF — not the quote built here.
+const isFileVersion = (row) => Boolean(row?.energyProposalId) || row?.snapshot?.kind === "uploaded_quote";
+
 const presentVersion = (row) => ({
     id: row.id,
     version: row.version,
     quoteNumber: row.quoteNumber,
     invoiceNumber: row.invoiceNumber,
     grandTotal: row.grandTotal === null ? null : Number(row.grandTotal),
-    // "quote" (built in the quote builder) | "energy_proposal" (a final Solar + BESS proposal — its PDF is the proposal template)
-    kind: row.energyProposalId ? "energy_proposal" : "quote",
+    // "quote" (built in the quote builder) | "uploaded_quote" (a PDF the estimator uploaded, sent as it is) | "energy_proposal" (a final Solar + BESS proposal — its PDF is the proposal template)
+    kind: row.energyProposalId ? "energy_proposal" : row.snapshot?.kind === "uploaded_quote" ? "uploaded_quote" : "quote",
     energyProposalId: row.energyProposalId ?? null,
     snapshot: row.snapshot ?? null,
     createdAt: row.createdAt,
@@ -457,8 +462,8 @@ export const createVersion = async (id, payload = {}, actor) => {
         const newest = await QuoteVersion.findOne({ where: { quoteId: quote.id }, order: [["version", "DESC"], ["id", "DESC"]], transaction });
         // Unchanged is judged against the newest version built here, not a
         // Solar + BESS proposal saved on the same quote since.
-        const newestManual = newest?.energyProposalId
-            ? await QuoteVersion.findOne({ where: { quoteId: quote.id, energyProposalId: null }, order: [["version", "DESC"], ["id", "DESC"]], transaction })
+        const newestManual = isFileVersion(newest)
+            ? (await QuoteVersion.findAll({ where: { quoteId: quote.id }, order: [["version", "DESC"], ["id", "DESC"]], transaction })).find((v) => !isFileVersion(v)) ?? null
             : newest;
         if (newestManual && sameQuote(snapshot, newestManual)) {
             await quote.update({ status: "generated", generatedAt: newestManual.createdAt, generatedVersionId: newestManual.id }, { transaction });
@@ -499,6 +504,65 @@ export const createVersion = async (id, payload = {}, actor) => {
 
     const row = await QuoteVersion.findByPk(version.id, { include: [VERSION_CREATOR] });
     return { ...presentVersion(row), quote: presentQuote(await findQuote(opportunity.id), opportunity) };
+};
+
+/**
+ * Saves a quote PDF the estimator uploaded (already on the job's documents) as
+ * the next version of the job's quote, to be sent to the customer as it is:
+ * { documentId, grandTotal (incl. GST), quoteNumber? } → the version. It does
+ * not touch the draft quote — that stays editable and is just another choice.
+ */
+export const createUploadedVersion = async (id, payload = {}, actor) => {
+    const opportunity = await loadOpportunity(id);
+    if (!opportunity) throw httpError(404, "Opportunity not found");
+    // The quote is worked on in estimation (stage 2) and sent from the proposal stage (3) — sales upload one there.
+    if (opportunity.lifecycle !== "Active" || ![2, 3].includes(Number(opportunity.stage)))
+        throw httpError(409, "A quote can only be uploaded while the job is in estimation or at the proposal stage");
+    const doc = await db.Document.findOne({ where: { id: parseId(payload.documentId, "documentId"), opportunityId: opportunity.id } });
+    if (!doc) throw httpError(404, "That document is not on this job");
+    if (doc.mime !== "application/pdf" && !/\.pdf$/i.test(doc.name || "")) throw httpError(400, `"${doc.name}" is not a PDF`);
+    const grandTotal = num(payload.grandTotal);
+    if (grandTotal === null || !Number.isFinite(grandTotal) || grandTotal <= 0 || grandTotal > 100_000_000)
+        throw httpError(400, "Enter the quote's total including GST - it must be more than zero");
+
+    const version = await sequelize.transaction(async (transaction) => {
+        let quote = await Quote.findOne({ where: { opportunityId: opportunity.id }, order: [["id", "ASC"]], transaction, lock: transaction.LOCK.UPDATE });
+        if (!quote) {
+            const unit = await BusinessUnit.findByPk(opportunity.businessUnitId, { attributes: ["id", "timezone"], transaction });
+            quote = await Quote.create(
+                { opportunityId: opportunity.id, quoteNumber: opportunity.number.replace(/^([A-Z0-9]+)-/, "$1-Q-"), quoteDate: unitDate(unit), createdById: actor?.id ?? null },
+                { transaction }
+            );
+        }
+        const highest = (await QuoteVersion.max("version", { where: { quoteId: quote.id }, transaction })) ?? 0;
+        const quoteNumber = text(payload.quoteNumber, 40) || quote.quoteNumber;
+        return QuoteVersion.create(
+            {
+                quoteId: quote.id,
+                opportunityId: opportunity.id,
+                version: highest + 1,
+                quoteNumber,
+                grandTotal,
+                snapshot: {
+                    kind: "uploaded_quote",
+                    opportunityNumber: opportunity.number,
+                    grandTotal,
+                    // Read by exGstTotalOf: the total is GST-inclusive.
+                    quote: { quoteNumber, taxTreatment: "inclusive", gstRatePct: 10 },
+                    uploadedQuote: { opportunityId: opportunity.id, documentId: doc.id, filename: doc.name },
+                },
+                createdById: actor?.id ?? null,
+            },
+            { transaction }
+        );
+    });
+
+    const estimate = exGstTotalOf(version);
+    if (estimate !== null) await opportunity.update({ estimatedValue: estimate });
+    await recordSystemEvent(opportunity, `Uploaded quote "${doc.name}" saved as version ${version.version} (${money(grandTotal)}) - it can be sent to proposal as it is.`, actor);
+
+    const row = await QuoteVersion.findByPk(version.id, { include: [VERSION_CREATOR] });
+    return presentVersion(row);
 };
 
 /**

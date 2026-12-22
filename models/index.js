@@ -19,8 +19,11 @@ import defineQuote from "../modules/opportunity/model/quote.js";
 import defineQuoteItem from "../modules/opportunity/model/quoteItem.js";
 import defineQuoteCost from "../modules/opportunity/model/quoteCost.js";
 import defineQuoteVersion from "../modules/opportunity/model/quoteVersion.js";
-import defineCatalogItem from "../modules/catalog/model/catalogItem.js";
 import defineDnspNetwork from "../modules/dnsp/model/dnspNetwork.js";
+import defineCrew from "../modules/crew/model/crew.js";
+import defineCrewDay from "../modules/crew/model/crewDay.js";
+import defineCrewBooking from "../modules/crew/model/crewBooking.js";
+import defineConstructionJob from "../modules/construction/model/constructionJob.js";
 import defineEstimate from "../modules/opportunity/model/estimate.js";
 import defineEstimateOption from "../modules/opportunity/model/estimateOption.js";
 import defineProposal from "../modules/opportunity/model/proposal.js";
@@ -37,6 +40,7 @@ import defineAuditLog from "../modules/audit/model/auditLog.js";
 import defineNotification from "../modules/notification/model/notification.js";
 import defineDataExport from "../modules/export/model/dataExport.js";
 import defineCampaign from "../modules/campaign/model/campaign.js";
+import defineCampaignDailyMetric from "../modules/campaign/model/campaignDailyMetric.js";
 import defineCollaborationRequest from "../modules/collaboration/model/collaborationRequest.js";
 import defineCollaborationProgress from "../modules/collaboration/model/collaborationProgress.js";
 import defineCollaborationAttachment from "../modules/collaboration/model/collaborationAttachment.js";
@@ -53,12 +57,20 @@ import defineQuoteApproval from "../modules/opportunity/model/quoteApproval.js";
 import defineLoanRequest from "../modules/finance/model/loanRequest.js";
 import defineLoanRequestMessage from "../modules/finance/model/loanRequestMessage.js";
 import defineCustomerPayment from "../modules/finance/model/customerPayment.js";
+import defineInvoicePlan from "../modules/finance/model/invoicePlan.js";
 import defineProject from "../modules/delivery/model/project.js";
 import defineJobSchedule from "../modules/delivery/model/jobSchedule.js";
 import defineInstallation from "../modules/delivery/model/installation.js";
 import defineAiSkill from "../modules/aiSkill/model/aiSkill.js";
 import defineAiSkillVersion from "../modules/aiSkill/model/aiSkillVersion.js";
 import defineEnergyProposal from "../modules/energyProposal/model/energyProposal.js";
+import defineWarehouse from "../modules/inventory/model/warehouse.js";
+import defineStockLevel from "../modules/inventory/model/stockLevel.js";
+import defineStockMovement from "../modules/inventory/model/stockMovement.js";
+import defineStockReservation from "../modules/inventory/model/stockReservation.js";
+import defineSerialNumber from "../modules/inventory/model/serialNumber.js";
+import definePurchaseOrderJob from "../modules/inventory/model/purchaseOrderJob.js";
+import defineStockRequest from "../modules/inventory/model/stockRequest.js";
 
 const db = { sequelize };
 
@@ -73,14 +85,18 @@ db.AppPage = defineAppPage(sequelize, DataTypes);
 db.BusinessUnitPage = defineBusinessUnitPage(sequelize, DataTypes);
 db.Referrer = defineReferrer(sequelize, DataTypes);
 db.Campaign = defineCampaign(sequelize, DataTypes);
+db.CampaignDailyMetric = defineCampaignDailyMetric(sequelize, DataTypes);
 db.Opportunity = defineOpportunity(sequelize, DataTypes);
 db.OpportunityHistory = defineOpportunityHistory(sequelize, DataTypes);
 db.Quote = defineQuote(sequelize, DataTypes);
 db.QuoteItem = defineQuoteItem(sequelize, DataTypes);
 db.QuoteCost = defineQuoteCost(sequelize, DataTypes);
 db.QuoteVersion = defineQuoteVersion(sequelize, DataTypes);
-db.CatalogItem = defineCatalogItem(sequelize, DataTypes);
 db.DnspNetwork = defineDnspNetwork(sequelize, DataTypes);
+db.Crew = defineCrew(sequelize, DataTypes);
+db.CrewDay = defineCrewDay(sequelize, DataTypes);
+db.CrewBooking = defineCrewBooking(sequelize, DataTypes);
+db.ConstructionJob = defineConstructionJob(sequelize, DataTypes);
 
 // Lead ingestion (ad platforms & ServiceM8)
 db.IntegrationConnection = defineIntegrationConnection(sequelize, DataTypes);
@@ -132,6 +148,7 @@ db.QuoteApproval = defineQuoteApproval(sequelize, DataTypes);
 db.LoanRequest = defineLoanRequest(sequelize, DataTypes);
 db.LoanRequestMessage = defineLoanRequestMessage(sequelize, DataTypes);
 db.CustomerPayment = defineCustomerPayment(sequelize, DataTypes);
+db.InvoicePlan = defineInvoicePlan(sequelize, DataTypes);
 
 // Delivery: projects, job scheduling, installations (modules/delivery)
 db.Project = defineProject(sequelize, DataTypes);
@@ -142,6 +159,16 @@ db.Installation = defineInstallation(sequelize, DataTypes);
 db.AiSkill = defineAiSkill(sequelize, DataTypes);
 db.AiSkillVersion = defineAiSkillVersion(sequelize, DataTypes);
 db.EnergyProposal = defineEnergyProposal(sequelize, DataTypes);
+
+// Inventory: warehouses, stock, reservations for jobs, serial numbers, and the
+// jobs an Inventory purchase order covers (modules/inventory)
+db.Warehouse = defineWarehouse(sequelize, DataTypes);
+db.StockLevel = defineStockLevel(sequelize, DataTypes);
+db.StockMovement = defineStockMovement(sequelize, DataTypes);
+db.StockReservation = defineStockReservation(sequelize, DataTypes);
+db.SerialNumber = defineSerialNumber(sequelize, DataTypes);
+db.PurchaseOrderJob = definePurchaseOrderJob(sequelize, DataTypes);
+db.StockRequest = defineStockRequest(sequelize, DataTypes);
 
 Object.values(db)
     .filter((model) => typeof model?.associate === "function")
@@ -158,14 +185,18 @@ export const {
     BusinessUnitPage,
     Referrer,
     Campaign,
+    CampaignDailyMetric,
     Opportunity,
     OpportunityHistory,
     Quote,
     QuoteItem,
     QuoteCost,
     QuoteVersion,
-    CatalogItem,
     DnspNetwork,
+    Crew,
+    CrewDay,
+    CrewBooking,
+    ConstructionJob,
     IntegrationConnection,
     InboundLead,
     Estimate,
@@ -199,12 +230,20 @@ export const {
     LoanRequest,
     LoanRequestMessage,
     CustomerPayment,
+    InvoicePlan,
     Project,
     JobSchedule,
     Installation,
     AiSkill,
     AiSkillVersion,
     EnergyProposal,
+    Warehouse,
+    StockLevel,
+    StockMovement,
+    StockReservation,
+    SerialNumber,
+    PurchaseOrderJob,
+    StockRequest,
 } = db;
 
 export { sequelize };

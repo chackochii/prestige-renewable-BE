@@ -24,7 +24,7 @@ import { createLead } from "../modules/opportunity/service/opportunityService.js
 import { getProcurementJob, requiredApprovers, variationPct } from "../modules/opportunity/service/procurementService.js";
 import { exGstTotalOf } from "../modules/opportunity/service/quoteService.js";
 
-const { sequelize, BusinessUnit, CatalogItem, Opportunity, OpportunityHistory, Quote, QuoteItem, QuoteCost, QuoteVersion, Proposal, Approval, ProcurementJob, PurchaseOrder, User } = db;
+const { sequelize, BusinessUnit, Equipment, Opportunity, OpportunityHistory, Quote, QuoteItem, QuoteCost, QuoteVersion, Proposal, Approval, ProcurementJob, PurchaseOrder, User } = db;
 
 export const DEMO_NOTE = "Demo data — added by scripts/seed-demo-pipeline.js; `npm run demo:remove` takes every demo job out again.";
 const DEMO_DOMAIN = "demo.example.com";
@@ -162,7 +162,7 @@ const item = (key, brandName, quantity, discountPct = 0) => {
     const entry = catalog[key];
     if (!entry) return null;
     const brand = brandName ? brandOf(key, brandName) : pick(entry.brands);
-    return { itemKey: key, itemName: entry.name, brand: brand.name, unit: entry.unit, quantity, unitPrice: Number(brand.unitPrice), discountPct };
+    return { itemKey: brand.productId ? `product:${brand.productId}` : key, itemName: entry.name, brand: brand.name, unit: entry.unit, quantity, unitPrice: Number(brand.unitPrice), discountPct };
 };
 const BATTERY_KWH = { "Tesla Powerwall 3": 13.5, "Sungrow SBR HV": 12.8, "BYD Battery-Box Premium HVM": 11.04, "AlphaESS SMILE": 10.1 };
 
@@ -987,9 +987,24 @@ const main = async () => {
     ctx.owner = ctx.people.owner;
     ctx.salesManager = ctx.people.salesManager;
     ctx.nextPo = (await PurchaseOrder.count()) + 1;
-    catalog = Object.fromEntries((await CatalogItem.findAll({ where: { isActive: true } })).map((entry) => [entry.key, { name: entry.name, unit: entry.unit, brands: entry.brands }]));
-    for (const key of ["solar_panel", "hybrid_inverter", "string_inverter", "battery", "mounting", "dc_cable", "install_labour", "design_engineering"])
-        if (!catalog[key]?.brands?.length) throw new Error(`The catalogue has no "${key}" item — add it under Superadmin → Quote catalog first`);
+    // The quote lines are inventory products, grouped by product name as the old catalogue grouped its brands.
+    const PRODUCT_NAMES = {
+        solar_panel: "Solar panel",
+        hybrid_inverter: "Hybrid inverter",
+        string_inverter: "Solar inverter (grid-tied)",
+        battery: "Battery storage",
+        mounting: "Mounting & railing",
+        dc_cable: "DC solar cable",
+        install_labour: "Installation labour",
+        design_engineering: "Design & engineering",
+    };
+    const products = await Equipment.findAll({ where: { isActive: true } });
+    catalog = {};
+    for (const [key, name] of Object.entries(PRODUCT_NAMES)) {
+        const rows = products.filter((p) => p.name === name && p.salesPriceOverride !== null);
+        if (!rows.length) throw new Error(`No active "${name}" product with a sales price — add one on the Inventory page first (npm run db:seed adds the starter products)`);
+        catalog[key] = { name, unit: rows[0].unit, brands: rows.map((p) => ({ name: [p.brand, p.model].filter(Boolean).join(" ") || p.name, unitPrice: Number(p.salesPriceOverride), productId: p.id })) };
+    }
     if (!ctx.people.salespeople.length) console.log(`  (no salesperson in ${UNIT_CODE} — leads go unassigned)`);
 
     const jobs = plan();

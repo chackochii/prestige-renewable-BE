@@ -25,7 +25,23 @@
 // that sizing, with the generation and savings of the system as quoted.
 import db from "../../../models/index.js";
 import { generateJson, llmModel } from "../../../utils/llm.js";
-import { listCatalogItems } from "../../catalog/service/catalogService.js";
+import { priceList } from "../../inventory/service/productService.js";
+
+/**
+ * The products the AI may quote: the unit's inventory price list, in the shape
+ * the rules below read ({ key, name, unit, brands: [{ name, unitPrice }] }),
+ * with the category, specifications and free stock to help it choose.
+ */
+const listCatalogItems = async (businessUnitId) =>
+    (await priceList({ businessUnitId }, null)).map((item) => ({
+        key: item.key,
+        name: item.name,
+        category: item.category?.name ?? null,
+        unit: item.unit,
+        brands: item.brands,
+        ...(item.specifications && Object.keys(item.specifications).length ? { specifications: item.specifications } : {}),
+        ...(item.stock ? { inStock: item.stock.available } : {}),
+    }));
 import { PROJECT_TYPES } from "../model/quote.js";
 import { COST_CALC_TYPES, COST_KINDS } from "../model/quoteCost.js";
 import { cleanReading, energySizing, quotedSystem } from "./energyBillService.js";
@@ -102,6 +118,7 @@ const jobBrief = (opportunity) => {
 const SYSTEM = `You are a senior estimator at an Australian installer of solar, battery and EV-charging systems. You draft the quote for one job; a human estimator reviews every line before anything reaches the customer.
 
 How to build the quote:
+- When two items suit the job equally, prefer the one with stock (inStock above 0); an item out of stock can still be quoted.
 - Use ONLY items and brands from the catalogue you are given. Copy itemKey and brand exactly as written. If the job needs something the catalogue does not have, do not invent an item — say so in "checks".
 - Quantities are in the catalogue item's own unit (a battery priced per kWh is quoted in kWh, cable in metres, labour in hours). Size them from the job details: system size from energy use and stated panel counts, panels from system size and panel wattage, mounting to match the panel count, an inverter to suit the array and the electrical phase, labour to suit the storeys, roof type and system size.
 - Quote what the job asks for (its "requirement") — do not add a battery or an EV charger nobody asked for. Include the supporting lines a real installation needs (mounting, cable, labour, design) when the catalogue has them.
@@ -315,8 +332,8 @@ export const suggestQuote = async (id, payload = {}) => {
         bill = { reading, sizing };
     }
 
-    const catalog = await listCatalogItems();
-    if (!catalog.length) throw httpError(409, "The quote catalog is empty — add items to it before asking for an AI quote");
+    const catalog = await listCatalogItems(opportunity.businessUnitId);
+    if (!catalog.length) throw httpError(409, "There are no priced products yet — add them on the Inventory page before asking for an AI quote");
 
     // The company's proposal skill (Admin → AI skills) guides the sizing and
     // product choices; the catalogue rules above still decide what can be quoted.
@@ -329,7 +346,7 @@ export const suggestQuote = async (id, payload = {}) => {
 
     const { items, dropped } = catalogLines(answer?.items, catalog);
     if (!items.length)
-        throw httpError(502, "The AI could not build a quote from the catalog for this job — try again, or add instructions");
+        throw httpError(502, "The AI could not build a quote from the products for this job — try again, or add instructions");
 
     let energy;
     if (bill) {
@@ -412,7 +429,7 @@ export const applySuggestion = async (id, payload = {}, actor) => {
     assertEditable(quote);
 
     const mode = payload.mode === "add" ? "add" : "replace";
-    const catalog = await listCatalogItems();
+    const catalog = await listCatalogItems(opportunity.businessUnitId);
     const { items, dropped } = catalogLines(payload.items, catalog);
     if (dropped.length) throw httpError(409, `${dropped[0]} — ask for the AI quote again`);
     const costs = costLines(payload.costs);

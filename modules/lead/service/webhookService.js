@@ -12,13 +12,20 @@
 // Google Ads posts the whole lead to the URL on the form asset, with the key
 // typed there as google_key. The key finds the connection; a key nobody has
 // is refused with 403, which Google shows on the asset so a typo is noticed.
+//
+// ServiceM8 calls the connection's own address (…/servicem8?key=…) when a
+// message lands in its inbox. ServiceM8 signs nothing, so the body is never
+// read for lead data: the call only starts a poll of that connection, which
+// reads the inbox with the connection's API key. A forged call can at most
+// make the server look at its own ServiceM8 inbox early.
 import crypto from "node:crypto";
 import db from "../../../models/index.js";
 import logger from "../../../utils/logger.js";
 import { open as openSecret } from "../../../utils/secretBox.js";
 import { fetchLead, verifySignature } from "./metaGraph.js";
 import { googleLeadInput, metaFormName, metaLeadInput, metaStubInput } from "./platformLeads.js";
-import { ingestLead } from "./inboundLeadService.js";
+import { findGoogleLeadByClickId, ingestLead } from "./inboundLeadService.js";
+import { syncSoon } from "./integrationConnectionService.js";
 
 const { IntegrationConnection } = db;
 
@@ -117,6 +124,39 @@ export const googleDelivery = async (body) => {
     if (!connection.isActive) throw httpError(403, "This connection is switched off");
     if (!body.lead_id) throw httpError(400, "lead_id is required");
 
+    // Already pulled by the API poll under its own id: the same click, one lead.
+    const pulled = body.is_test === true ? null : await findGoogleLeadByClickId(connection.businessUnitId, body.gcl_id);
+    if (pulled && pulled.externalLeadId !== String(body.lead_id))
+        return { leadId: pulled.id, created: false, converted: false, isTest: false };
+
     const result = await ingestLead(connection, googleLeadInput(body));
     return { leadId: result.lead.id, created: result.created, converted: result.converted, isTest: body.is_test === true };
+};
+
+// ---- ServiceM8 --------------------------------------------------------------
+
+/**
+ * One call from ServiceM8 to …/api/webhooks/servicem8?key=<connection key>.
+ *  - The subscription handshake (mode=subscribe&challenge=…, as form fields
+ *    or in the query) → { challenge }: the controller answers it as text.
+ *  - Anything else → { received: true }, and a poll of the connection starts
+ *    once the answer is sent (ServiceM8 wants a 2xx within 10 seconds).
+ * A key no connection holds answers 410, which tells ServiceM8 to drop the
+ * subscription — the connection was deleted or its address replaced.
+ */
+export const serviceM8Delivery = async ({ key, body = {}, query = {} }) => {
+    const given = typeof key === "string" ? key.trim() : "";
+    if (given.length < 16) throw httpError(403, "key is missing");
+    const connection = await IntegrationConnection.findOne({ where: { platform: "servicem8", webhookSecret: given } });
+    if (!connection || !safeEqual(connection.webhookSecret, given)) throw httpError(410, "No connection has this address");
+
+    const mode = body?.mode ?? query?.mode;
+    const challenge = body?.challenge ?? query?.challenge;
+    if (mode === "subscribe" && typeof challenge === "string" && challenge)
+        return { challenge: challenge.slice(0, 500) };
+
+    if (!connection.isActive) return { received: true, ignored: "connection switched off" };
+    await IntegrationConnection.update({ lastEventAt: new Date() }, { where: { id: connection.id } });
+    syncSoon(connection.id);
+    return { received: true };
 };

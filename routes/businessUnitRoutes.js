@@ -12,8 +12,11 @@ import { getForUnit, setForUnit } from "../modules/page/controller/pageControlle
 import tokenValidator from "../middleware/tokenValidator.js";
 import requirePermission from "../middleware/requirePermission.js";
 import requireSuperAdmin from "../middleware/requireSuperAdmin.js";
+import { requireUnitAccess } from "../middleware/requireUnitAccess.js";
 
 const router = Router();
+// Reads of one unit are for the people assigned to it (ADM sees every unit).
+const ownUnit = requireUnitAccess((req) => req.params.id);
 
 // Every business-unit route needs a signed-in user. Applying the validator
 // once here means a new route can never be mounted unauthenticated by
@@ -27,18 +30,18 @@ router.get("/", getAll);
 // Unit lifecycle is strictly superadmin — requireSuperAdmin cannot be
 // granted to other roles through the permission editor.
 router.post("/", requireSuperAdmin, create);
-router.get("/:id", getOne);
+router.get("/:id", ownUnit, getOne);
 router.patch("/:id", requireSuperAdmin, update); // { name?, legalName?, timezone?, status?, brand? }
 router.delete("/:id", requireSuperAdmin, remove); // only units with no opportunities
 // Master config: billingSplit, commissionTiers, approvalTypes,
 // siteWorkSubstages, enabledStages, slaDays, marginFloor, metadata.
-// Reads are open to any signed-in user (the workspace needs them); edits
+// Anyone assigned to the unit may read it (the workspace needs it); edits
 // need admin.update, matching the Unit settings screen (ADM bypasses in code).
-router.get("/:id/config", getConfig);
+router.get("/:id/config", ownUnit, getConfig);
 router.patch("/:id/config", requirePermission("admin.update"), updateConfig);
-// Page toggles: which registry pages this unit runs. Reads are open to any
-// signed-in user; edits need admin.update (ADM bypasses in code).
-router.get("/:id/pages", getForUnit);
+// Page toggles: which registry pages this unit runs. Read by anyone assigned
+// to the unit; edits need admin.update (ADM bypasses in code).
+router.get("/:id/pages", ownUnit, getForUnit);
 router.put("/:id/pages", requirePermission("admin.update"), setForUnit); // { pages: [{ code, enabled }] }
 
 export default router;
