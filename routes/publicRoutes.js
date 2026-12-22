@@ -10,7 +10,11 @@
 import { Router } from "express";
 import { createFromPublicForm, getPublicFormBrand } from "../modules/opportunity/controller/publicLeadController.js";
 import * as siteVisit from "../modules/collaboration/controller/publicSiteVisitController.js";
+import * as inventory from "../modules/inventory/controller/inventoryController.js";
+import * as construction from "../modules/construction/controller/constructionController.js";
 import * as proposal from "../modules/opportunity/controller/proposalController.js";
+import * as invoice from "../modules/finance/controller/customerPaymentController.js";
+import * as opportunity from "../modules/opportunity/controller/opportunityController.js";
 import rateLimit from "../middleware/rateLimit.js";
 import { uploadSingleFile } from "../middleware/upload.js";
 import { errorResponse } from "../utils/apiResponse.js";
@@ -70,6 +74,69 @@ const proposalRead = rateLimit({ name: "proposal-read", windowMs: 15 * 60 * 1000
 const proposalRespond = rateLimit({ name: "proposal-respond", windowMs: 15 * 60 * 1000, max: 10, key: (req) => `proposal:${req.params.token}` });
 
 router.get("/proposals/:token", proposalRead, proposal.getPublic); // → { state, number, business, contact, grandTotal, quoteVersion: { snapshot }, response, … }
+router.get("/proposals/:token/file", proposalRead, proposal.filePublic); // the uploaded quote PDF, when the proposal's quote is one
 router.post("/proposals/:token/respond", bodySizeGuard, proposalRespond, proposal.respondPublic); // { decision: accept|reject|renegotiate, name, note?, agree? } → the same, answered
+
+// ---- Purchase order link ----------------------------------------------------
+// The link in the email to a supplier: a signed token for one sent order, and
+// only its read-only copy.
+const poRespond = rateLimit({ name: "po-respond", windowMs: 15 * 60 * 1000, max: 10, key: (req) => `po:${req.params.token}` });
+router.get("/purchase-orders/:token", proposalRead, inventory.publicOrder); // → { number, supplier, deliverTo, lines, eta, notes, total, business, … }
+
+router.post("/purchase-orders/:token/respond", bodySizeGuard, poRespond, inventory.respondOrder); // { decision: accept|reject, name, note?, deliveryDate? } → the order as the supplier sees it, answered
+
+// ---- Crew pre-start link ----------------------------------------------------
+// The WhatsApp link to the crew: a signed token for one sent pre-start pack.
+// The crew read it and approve each part (once); the limit only bounds someone
+// hammering a leaked link.
+const crewApprove = rateLimit({ name: "crew-prestart", windowMs: 15 * 60 * 1000, max: 20, key: (req) => `prestart:${req.params.token}` });
+router.get("/crew-pre-start/:token", proposalRead, construction.publicPack); // → { number, customer, site, system, installWindow, parts, approvals, state, … }
+router.get("/crew-pre-start/:token/swms", proposalRead, construction.publicPackFile); // the signed SWMS the office uploaded
+router.post("/crew-pre-start/:token/approve", bodySizeGuard, crewApprove, construction.approvePack); // { part: job_details|boq_signoff|tools|swms, name } → the pack, with the approval added
+
+// ---- Documents shared with a client -----------------------------------------
+// The link in the message the office sent (Construction → Share documents):
+// one signed token, one file.
+router.get("/client-documents/:token", proposalRead, construction.publicClientDocument); // → { number, customer, site, document: { title, name }, sharedAt, business }
+router.get("/client-documents/:token/file", proposalRead, construction.publicClientDocumentFile);
+
+// The client's feedback form, sent from the Close stage.
+const feedbackSubmit = rateLimit({ name: "feedback-submit", windowMs: 15 * 60 * 1000, max: 10, key: (req) => `feedback:${req.params.token}` });
+router.get("/feedback/:token", proposalRead, opportunity.publicFeedback); // → { number, firstName, site, open, business }
+router.post("/feedback/:token", feedbackSubmit, opportunity.publicFeedbackSubmit); // { rating, recommend, workmanship?, communication?, comments?, issues?, allowTestimonial? }
+
+// ---- Crew form link (Install & commission, Extra materials, Warranty & handover) ----
+// The WhatsApp / email link to the crew: a signed token for one sent form. The
+// crew fill it in and upload photos from their phones (the limits are per link,
+// since a crew on one site shares a mobile gateway) and submit it once.
+const crewFormKey = (req) => `crew-form:${req.params.token}`;
+const crewFormSave = rateLimit({ name: "crew-form-save", windowMs: 15 * 60 * 1000, max: 300, key: crewFormKey });
+const crewFormUpload = rateLimit({ name: "crew-form-upload", windowMs: 15 * 60 * 1000, max: 150, key: crewFormKey, message: "Too many uploads on this form - wait a few minutes." });
+const crewFormSubmit = rateLimit({ name: "crew-form-submit", windowMs: 15 * 60 * 1000, max: 10, key: crewFormKey });
+router.get("/crew-form/:token", proposalRead, construction.publicForm); // → { number, title, state, site, sections: [{ key, label, dates?, items?, photos, problems }], … }
+router.patch("/crew-form/:token", bodySizeGuard, crewFormSave, construction.saveForm); // { sections: { [key]: { startedOn?, finishedOn?, notes?, checked? } } } → { saved, problems }
+router.post("/crew-form/:token/photos", crewFormUpload, construction.requireFormUploads, uploadSingleFile, construction.uploadFormPhoto); // multipart: file + section → { file, files }
+router.delete("/crew-form/:token/photos/:photoId", crewFormSave, construction.removeFormPhoto); // → { files } of its section
+router.get("/crew-form/:token/photos/:photoId", proposalRead, construction.formPhoto);
+router.post("/crew-form/:token/bills", crewFormUpload, construction.requireFormUploads, uploadSingleFile, construction.uploadFormBill); // multipart: file + section → { file, files } (extra-materials bills: PDF or photo)
+router.delete("/crew-form/:token/bills/:billId", crewFormSave, construction.removeFormBill); // → { files } of its section
+router.post("/crew-form/:token/submit", bodySizeGuard, crewFormSubmit, construction.submitForm); // { name } → the form, submitted
+
+// The customer's date picker (Construction → Crew & dates): the days they can
+// do for the install. A signed token for one job; they can change their answer
+// until the crew is booked.
+const datesSubmit = rateLimit({ name: "customer-dates", windowMs: 15 * 60 * 1000, max: 20, key: (req) => `customer-dates:${req.params.token}` });
+router.get("/customer-dates/:token", proposalRead, construction.publicDates); // → { number, firstName, site, state, days, picked, booked, business }
+router.post("/customer-dates/:token", bodySizeGuard, datesSubmit, construction.submitDates); // { name, slots: [{ date, time }] } → the same, answered
+
+// The customer's invoice, from the link in the email that carried it: they
+// accept it and upload their payment receipt for the office to check.
+const invoiceKey = (req) => `invoice:${req.params.token}`;
+const invoiceRead = rateLimit({ name: "invoice-read", windowMs: 15 * 60 * 1000, max: 300 });
+const invoiceRespond = rateLimit({ name: "invoice-respond", windowMs: 15 * 60 * 1000, max: 10, key: invoiceKey });
+const invoiceUpload = rateLimit({ name: "invoice-receipt", windowMs: 15 * 60 * 1000, max: 20, key: invoiceKey, message: "Too many uploads on this invoice - wait a few minutes." });
+router.get("/invoice/:token", invoiceRead, invoice.publicInvoice); // → { number, lines, amountInc, balance, paymentDetails, acceptance, submission, … }
+router.post("/invoice/:token/accept", bodySizeGuard, invoiceRespond, invoice.acceptInvoice); // { name } → the invoice
+router.post("/invoice/:token/receipt", invoiceUpload, invoice.requireReceiptUpload, uploadSingleFile, invoice.submitReceipt); // multipart: file + amount, paidAt, method, reference → the invoice
 
 export default router;

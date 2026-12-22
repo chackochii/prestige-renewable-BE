@@ -29,6 +29,7 @@ import { assignedUserIds, customerLabel } from "./opportunityPeople.js";
 import { getOpportunity, listOpportunities, moveToNextStage, searchCondition } from "./opportunityService.js";
 import { REQUOTE_INCLUDE, presentRequote } from "./requoteService.js";
 import { exGstTotalOf } from "./quoteService.js";
+import { getDocumentFile } from "./leadAttachmentService.js";
 import { readableStages } from "./stageAccess.js";
 import { LIVE_STATUSES, OPEN_STATUSES } from "../model/proposal.js";
 import { newestFirst, pageOf, pagingOf } from "../../../utils/pagination.js";
@@ -388,10 +389,13 @@ export const proposalBoard = async (query = {}, actor) => {
  * on. The search applies to all three.
  */
 const proposalRows = async ({ businessUnitId, search } = {}, actor) => {
-    const { rows: open } = await listOpportunities(
-        { businessUnitId, stage: PROPOSAL_STAGE, lifecycle: "Active", search, pageSize: 200 },
-        actor
-    );
+    // Every open job at the stage: the list is paged, so read page after page.
+    const open = [];
+    for (let page = 1; ; page += 1) {
+        const batch = await listOpportunities({ businessUnitId, stage: PROPOSAL_STAGE, lifecycle: "Active", search, page, pageSize: 200 }, actor);
+        open.push(...batch.rows);
+        if (!batch.rows.length || open.length >= batch.total) break;
+    }
 
     const since = new Date(Date.now() - 30 * 86400000);
     const allowed = await readableStages(actor);
@@ -410,7 +414,6 @@ const proposalRows = async ({ businessUnitId, search } = {}, actor) => {
                 },
             ],
             order: [["respondedAt", "DESC"]],
-            limit: 200,
         }),
         // With the estimator: back at stage 2 until the revised quote returns.
         Opportunity.findAll({
@@ -422,7 +425,6 @@ const proposalRows = async ({ businessUnitId, search } = {}, actor) => {
                 ...(matching ? { [Op.and]: [matching] } : {}),
             },
             order: [["updatedAt", "DESC"]],
-            limit: 200,
         }),
     ]);
 
@@ -540,6 +542,17 @@ const presentPublic = async (proposal, opportunity) => {
             ? { decision: proposal.response, at: proposal.respondedAt, name: proposal.responseName, note: proposal.responseNote }
             : null,
     };
+};
+
+/**
+ * The quote PDF the customer's proposal is, when it is one the estimator
+ * uploaded (not drawn from a snapshot): { doc, file } to stream. 404 otherwise.
+ */
+export const getPublicProposalFile = async (token) => {
+    const { proposal, opportunity } = await loadByToken(token);
+    const uploaded = proposal.quoteVersion?.snapshot?.kind === "uploaded_quote" ? proposal.quoteVersion.snapshot.uploadedQuote : null;
+    if (!uploaded?.documentId || Number(uploaded.opportunityId) !== opportunity.id) throw notFound();
+    return getDocumentFile(opportunity.id, uploaded.documentId);
 };
 
 /** Opening the link. The first open tells the salesperson; every open is counted. */

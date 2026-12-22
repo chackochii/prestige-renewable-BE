@@ -24,6 +24,14 @@ export default (sequelize, DataTypes) => {
             receipts: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
             notes: { type: DataTypes.TEXT },
             createdById: { type: DataTypes.INTEGER, allowNull: true },
+            // The customer's invoice form (service/invoiceLinkService): the link's salt
+            // and date, how to pay as shown on it, their acceptance { name, at } and
+            // the receipt they sent for checking.
+            linkSalt: { type: DataTypes.STRING(40) },
+            linkMadeAt: { type: DataTypes.DATE },
+            paymentDetails: { type: DataTypes.STRING(500) },
+            acceptance: { type: DataTypes.JSONB },
+            submission: { type: DataTypes.JSONB }, // { id, amount, paidAt, method, reference, documentId, fileName, at, status: waiting|approved|rejected, reason, reviewedBy, reviewedAt }
         },
         { tableName: "customer_payments" }
     );

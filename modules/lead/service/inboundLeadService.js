@@ -1,8 +1,8 @@
-// The lead inbox: automated leads from the ad platforms, filed as they
-// arrive and reviewed by sales.
+// The lead inbox: automated leads from the ad platforms and the ServiceM8
+// online booking form, filed as they arrive and reviewed by sales.
 //
-// ingestLead() is the one way a lead gets in — the webhooks and the Meta poll
-// both call it. It is idempotent on (source, externalLeadId), so a platform
+// ingestLead() is the one way a lead gets in — the webhooks, the Meta poll
+// and the ServiceM8 poll all call it. It is idempotent on (source, externalLeadId), so a platform
 // re-sending a lead (Meta retries, the poll overlapping the webhook) is a
 // no-op; it flags a lead that matches an earlier one's email or phone rather
 // than dropping it; it tells the sales managers; and when the connection says
@@ -28,7 +28,9 @@ import { LEAD_PLATFORMS, PLATFORM_LABELS } from "../model/integrationConnection.
 import { INBOUND_LEAD_STATUSES } from "../model/inboundLead.js";
 import { displayName, normalizeFields, phoneKey } from "./leadNormalizer.js";
 import { fetchLead } from "./metaGraph.js";
-import { metaFormName, metaLeadInput } from "./platformLeads.js";
+import { getInboxMessage, serviceM8KeyOf } from "./serviceM8Api.js";
+import { campaignIdForInboundLead } from "../../campaign/service/campaignAttribution.js";
+import { fetchServiceM8Booking, metaFormName, metaLeadInput } from "./platformLeads.js";
 
 const { InboundLead, IntegrationConnection, Opportunity, User, sequelize } = db;
 
@@ -173,6 +175,28 @@ export const matchingOpportunities = async (lead) => {
 };
 
 // ---- Ingest -----------------------------------------------------------------
+
+/**
+ * A Google Ads lead already filed for this unit under the same click id
+ * (gclid) — the webhook sends it as gcl_id, the API poll as gclid. The two
+ * paths may not share a lead id, so this is what keeps one form submission
+ * from being filed twice when both are on.
+ */
+export const findGoogleLeadByClickId = async (businessUnitId, gclid) => {
+    const clickId = String(gclid ?? "").trim();
+    if (!clickId) return null;
+    return InboundLead.findOne({
+        where: {
+            businessUnitId,
+            source: "google_ads",
+            [Op.or]: [
+                sequelize.where(sequelize.literal("payload->'raw'->>'gcl_id'"), clickId),
+                sequelize.where(sequelize.literal("payload->'raw'->'submission'->>'gclid'"), clickId),
+            ],
+        },
+        attributes: ["id", "externalLeadId", "status"],
+    });
+};
 
 const columnsOf = (normalized, attribution = {}) => ({
     name: normalized.name || null,
@@ -374,7 +398,10 @@ export const convertInboundLead = async (id, body = {}, actor) => {
         businessUnitId: lead.businessUnitId,
     };
 
-    const opportunity = await createLead(payload, actor, { inbound: { id: lead.id, source: lead.source } });
+    // The marketing campaign the ad belongs to (same unit, same platform, same
+    // campaign id), whatever its approval state — the attribution is a fact.
+    const campaignId = await campaignIdForInboundLead(lead);
+    const opportunity = await createLead(payload, actor, { inbound: { id: lead.id, source: lead.source, campaignId } });
     await lead.update({ status: "converted", opportunityId: opportunity.id, reviewedById: actor?.id ?? null, reviewedAt: new Date(), rejectReason: null });
 
     const how = actor ? "" : " automatically";
@@ -406,30 +433,37 @@ export const reopenInboundLead = async (id, actor) => {
 };
 
 /**
- * Fetches a Meta lead's answers again (a stub whose fetch failed, or a
- * mapping that changed since). Needs the connection and its page token.
+ * Reads a lead from its platform again: a Meta stub whose fetch failed, a
+ * mapping that changed since, or a ServiceM8 booking that has since become a
+ * job (whose contact and address are then read too). Needs the connection
+ * and its token or key. actor null = the ServiceM8 poll.
  */
 export const refreshInboundLead = async (id, actor) => {
     const lead = await loadForActor(id, actor);
-    if (lead.source !== "meta_ads") throw httpError(400, "Only Meta leads can be refreshed from the platform");
+    if (!["meta_ads", "servicem8"].includes(lead.source)) throw httpError(400, "Only Meta and ServiceM8 leads can be refreshed from the platform");
     if (!lead.externalLeadId) throw httpError(400, "This lead has no platform id to fetch");
     const connection = lead.connectionId ? await IntegrationConnection.findByPk(lead.connectionId) : null;
     if (!connection) throw httpError(409, "The connection this lead came through no longer exists");
-    const token = openSecret(connection.credentials?.pageAccessToken);
-    if (!token) throw httpError(409, "The connection has no page access token");
+    const isMeta = lead.source === "meta_ads";
+    const secret = isMeta ? openSecret(connection.credentials?.pageAccessToken) : serviceM8KeyOf(connection);
+    if (!secret) throw httpError(409, isMeta ? "The connection has no page access token" : "The connection has no ServiceM8 API key");
 
-    let raw;
+    let input;
     try {
-        raw = await fetchLead(lead.externalLeadId, token);
+        if (isMeta) {
+            const raw = await fetchLead(lead.externalLeadId, secret);
+            input = metaLeadInput(raw, { formName: await metaFormName(raw.form_id, secret), webhook: lead.payload?.raw?.webhook ?? null });
+        } else {
+            input = await fetchServiceM8Booking(await getInboxMessage(secret, lead.externalLeadId), secret);
+        }
     } catch (err) {
         await lead.update({ fetchError: err.message });
         await connection.update({ lastError: err.message, lastErrorAt: new Date() });
         throw httpError(err.status === 401 ? 409 : 502, err.message);
     }
-    const input = metaLeadInput(raw, { formName: await metaFormName(raw.form_id, token), webhook: lead.payload?.raw?.webhook ?? null });
     const normalized = normalizeFields(input.fields, { fieldMap: connection.config?.fieldMap });
     await lead.update({
-        payload: { raw: input.raw, normalized, isTest: false, fetchedAt: new Date().toISOString() },
+        payload: { raw: input.raw, normalized, isTest: Boolean(input.isTest), fetchedAt: new Date().toISOString() },
         fetchError: null,
         receivedAt: input.receivedAt ?? lead.receivedAt,
         ...columnsOf(normalized, input.attribution),

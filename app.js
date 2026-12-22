@@ -1,3 +1,4 @@
+import compression from "compression";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -43,6 +44,10 @@ app.use(
 // Content-Disposition is exposed so the app can read a download's file name
 // (the Excel exports) when it is served from another origin than the API.
 app.use(cors({ exposedHeaders: ["Content-Disposition"] }));
+// Gzip/Brotli for JSON: the list responses shrink to a small fraction. The
+// notification stream sends Cache-Control: no-transform, which this respects,
+// so its events are not held back in a compression buffer.
+app.use(compression());
 // A site-visit report carries drawn signatures as PNG data URLs, which outgrow
 // the 100 kB default. Only that public route gets the larger allowance; the
 // general parser below then leaves an already-parsed body alone.

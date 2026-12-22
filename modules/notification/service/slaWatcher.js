@@ -14,7 +14,6 @@ import { unitDate } from "../../../utils/unitTime.js";
 import { notify } from "./notificationService.js";
 import { assignedUserIds, customerLabel } from "../../opportunity/service/opportunityPeople.js";
 import { overdueRequests, requestLabel } from "../../collaboration/service/collaborationService.js";
-import { remindPendingApprovals } from "../../opportunity/service/procurementService.js";
 import { runBackupReminderCheck } from "../../export/service/backupReminder.js";
 import { runSupplierCreditCheck } from "../../equipment/service/supplierCreditService.js";
 import { runCustomerPaymentOverdueCheck } from "../../finance/service/customerPaymentService.js";
@@ -118,14 +117,11 @@ export const startSlaWatcher = () => {
         if (running) return;
         running = true;
         try {
-            // Price variations still waiting on an approver get the chart's
-            // "frequent high-priority notification" — once a day per person.
-            // And business units nobody has backed up to Excel for 7 days
+            // Business units nobody has backed up to Excel for 7 days
             // (BACKUP_REMINDER_DAYS) remind the people who can.
             const raised =
                 (await runSlaCheck()) +
                 (await runOverdueRequestCheck()) +
-                (await remindPendingApprovals()) +
                 (await runBackupReminderCheck()) +
                 // Supplier accounts overdue or over their limit, and customer
                 // payments past due — once a day per person (dedupe keys).

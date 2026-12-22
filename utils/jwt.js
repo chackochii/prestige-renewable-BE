@@ -36,6 +36,19 @@ export const signStreamToken = (user) =>
 
 export const verifyToken = (token) => jwt.verify(token, secret());
 
+// The OAuth `state` for signing a Google Ads connection in to Google: who
+// started it and for which connection. Google hands it back on the callback;
+// the person who started must also be the one who finishes (POST
+// /google-ads/complete checks sub against the session), so a sign-in started
+// by one user can never be finished into another's connection. As a bearer
+// token it opens nothing — tokenValidator refuses scoped tokens on every route
+// that did not declare the scope, and none declares this one.
+export const GOOGLE_ADS_OAUTH_SCOPE = "google_ads_oauth";
+export const signGoogleAdsState = (user, { connectionId, returnPath }) =>
+    jwt.sign({ sub: String(user.id), scope: GOOGLE_ADS_OAUTH_SCOPE, connectionId: Number(connectionId), returnPath }, secret(), {
+        expiresIn: "15m",
+    });
+
 // A token that can only finish setting up a PIN: issued when someone signs in
 // with the temporary PIN an administrator gave them. It opens GET /users/me
 // and POST /users/me/pin (which answers with a full session token) and nothing

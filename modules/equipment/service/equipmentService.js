@@ -104,6 +104,8 @@ export const presentEquipment = (item, { showCost = false } = {}) => {
         unit: item.unit,
         description: item.description ?? null,
         specifications: item.specifications ?? {},
+        trackSerials: Boolean(item.trackSerials),
+        unitsPerStockItem: Number(item.unitsPerStockItem ?? 1) || 1,
         category: item.category ? { id: item.category.id, code: item.category.code, name: item.category.name, kind: item.category.kind } : null,
         isActive: item.isActive,
         salesPrice: pricing.salesPrice,
@@ -155,6 +157,12 @@ export const listEquipment = async (query = {}, { showCost = false } = {}) => {
         const supplierId = parseId(query.supplierId, "supplierId");
         const ids = (await EquipmentSupplierPrice.findAll({ where: { supplierId }, attributes: ["equipmentId"], raw: true })).map((r) => r.equipmentId);
         where.id = { [Op.in]: ids };
+    }
+    // Internal: only these products (e.g. the ones a warehouse holds), narrowed further by the filters above.
+    if (Array.isArray(query.equipmentIds)) {
+        const allowed = new Set(query.equipmentIds);
+        const current = where.id?.[Op.in];
+        where.id = { [Op.in]: (current ? current.filter((id) => allowed.has(id)) : [...allowed]) };
     }
     const paging = pagingOf(query, { defaultSize: 25, maxSize: 200 });
     const { rows, count } = await Equipment.findAndCountAll({
@@ -233,10 +241,16 @@ const itemFields = async (payload, { partial = false } = {}) => {
     if (has("categoryId")) out.categoryId = await resolveCategory(payload.categoryId);
     if (has("specifications") && payload.specifications !== undefined) out.specifications = specificationsOf(payload.specifications);
     if (has("isActive") && payload.isActive !== undefined) out.isActive = Boolean(payload.isActive);
+    if (has("trackSerials") && payload.trackSerials !== undefined) out.trackSerials = payload.trackSerials === true || payload.trackSerials === "true";
+    if (has("unitsPerStockItem") && payload.unitsPerStockItem !== undefined) {
+        const n = isBlank(payload.unitsPerStockItem) ? 1 : Number(payload.unitsPerStockItem);
+        if (!Number.isFinite(n) || n <= 0 || n > 100000) throw httpError(400, "unitsPerStockItem must be a number above 0 (e.g. 13.5 for a 13.5 kWh battery quoted per kWh)");
+        out.unitsPerStockItem = Math.round(n * 1000) / 1000;
+    }
     return out;
 };
 
-const ACTIVITY_FIELDS = ["name", "sku", "brand", "model", "unit", "categoryId", "isActive", "marginPct", "salesPriceOverride", "preferredSupplierId"];
+const ACTIVITY_FIELDS = ["name", "sku", "brand", "model", "unit", "categoryId", "isActive", "marginPct", "salesPriceOverride", "preferredSupplierId", "trackSerials", "unitsPerStockItem"];
 
 /**
  * { name, categoryId?, sku?, brand?, model?, unit?, description?, specifications?,
@@ -348,7 +362,10 @@ export const removeSupplierPrice = async (id, supplierId, actor, ctx) => {
 
 export const deleteEquipment = async (id, actor, ctx) => {
     const row = await loadItem(id);
-    await row.destroy(); // supplier prices cascade
+    // Stock history (inventory) keeps a product for good: it can be deactivated, not removed.
+    if (await db.StockMovement.count({ where: { equipmentId: row.id } }))
+        throw httpError(409, `"${row.name}" has stock history — deactivate it instead of deleting it`);
+    await row.destroy(); // supplier prices and empty stock levels cascade
     await recordActivity({ actor, ctx, entityType: "equipment", entityId: row.id, entityLabel: row.name, action: "deleted" });
 };
 

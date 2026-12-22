@@ -1,6 +1,13 @@
 import { Router } from "express";
 import {
     getAll,
+    summary,
+    closeout,
+    tickCloseout,
+    finish,
+    sendFeedback,
+    copyFeedbackLink,
+    saveFeedback,
     getOne,
     create,
     update,
@@ -34,6 +41,7 @@ import {
     getQuote,
     getQuoteVersions,
     createQuoteVersion,
+    createUploadedQuoteVersion,
     startQuoteDraft,
     createQuote,
     updateQuote,
@@ -46,6 +54,8 @@ import {
     suggestAiQuote,
     applyAiQuote,
     readAiBill,
+    readExternalQuoteFile,
+    applyExternalQuoteRows,
 } from "../modules/opportunity/controller/opportunityController.js";
 import * as collaboration from "../modules/collaboration/controller/collaborationController.js";
 import * as proposals from "../modules/opportunity/controller/proposalController.js";
@@ -68,6 +78,8 @@ const router = Router();
 const read = requirePermission("leads.read");
 const write = requirePermission("leads.update");
 const estimate = requirePermission("estimation.update"); // stage-2 work; independent of leads.update
+// An uploaded quote PDF: estimators save it in estimation, sales upload one at the proposal stage to send it.
+const quoteUpload = requireAnyPermission("estimation.update", "leads.update");
 const readAny = requireAnyPermission("leads.read", "estimation.read");
 
 // Every opportunity route needs a signed-in user; the file route also accepts
@@ -105,6 +117,8 @@ router.get("/export/backups", requirePermission("admin.export"), dataExport.back
 //  - duplicates: check contact details against the unit's active leads.
 router.post("/intake", requirePermission("leads.create"), requireUnitAccess((req) => req.body?.businessUnitId), leadManagement.intake); // { firstName, lastName, address, phone, email, salespersonId | unassignedReason, businessUnitId, …lead fields }
 router.get("/duplicates", read, requireUnitAccess((req) => req.query.businessUnitId), leadManagement.duplicates); // ?businessUnitId=&phone=&email=&excludeId= → { data: [lead], duplicate }
+// The Home page's figures, counted across every record.
+router.get("/summary", read, requireUnitAccess((req) => req.query.businessUnitId), summary); // ?businessUnitId=&closedSince=&idleDays=
 
 // Deny-by-default unit scoping (ADM excepted): a caller only reaches records
 // in the business units they are assigned to. Every /:id/... route below is
@@ -112,9 +126,18 @@ router.get("/duplicates", read, requireUnitAccess((req) => req.query.businessUni
 // permission check — and the two unit-addressed routes check the id they name.
 router.use("/:id", requireOpportunityAccess);
 
-router.get("/", read, requireUnitAccess((req) => req.query.businessUnitId), getAll); // ?businessUnitId=&stage=&minStage=&maxStage=&lifecycle=&status=&hasBill=&hasQuote=&search=&totals=&page=&pageSize=
+router.get("/", read, requireUnitAccess((req) => req.query.businessUnitId), getAll); // ?businessUnitId=&stage=&minStage=&maxStage=&lifecycle=&status=&hasBill=&hasQuote=&search=&referred=&sort=&totals=&page=&pageSize=
 router.post("/", requirePermission("leads.create"), requireUnitAccess((req) => req.body?.businessUnitId), create); // lead payload + businessUnitId
 router.get("/:id", readAny, getOne);
+
+// Close (stage 9): the last checklist, then the job is finished.
+router.get("/:id/closeout", requirePermission("warranty.read"), closeout); // → { stage, lifecycle, items: [{ key, label, kind, done, detail, fix?, tab?, at? }], ready }
+router.put("/:id/closeout", requirePermission("warranty.update"), tickCloseout); // { key, done } — the items ticked by hand
+router.post("/:id/finish", requirePermission("warranty.update"), finish); // every item done → lifecycle Closed
+// The client's feedback form: send its link, or fill it in for them.
+router.post("/:id/closeout/feedback/send", requirePermission("warranty.update"), sendFeedback); // { via, to } → { linkToken }
+router.post("/:id/closeout/feedback/link", requirePermission("warranty.update"), copyFeedbackLink); // → { linkToken }
+router.put("/:id/closeout/feedback", requirePermission("warranty.update"), saveFeedback); // the answers, or { declined, comments }
 router.patch("/:id", write, update); // lead fields, all optional
 // Advancing is gated per stage, not once for the whole pipeline: this only
 // filters out people who own no stage at all, and advanceStage then demands the
@@ -154,23 +177,21 @@ router.post("/:id/approvals/reopen", requireAnyPermission("approvals.read", "app
 router.post("/:id/approvals/:type/resolve", requirePermission("approvals.update"), approvals.resolve); // { option, reason, newKey?, newLabel?, lostReason?, changes? }
 router.post("/:id/approvals/:type/addenda", requireAnyPermission("approvals.update", "procurement.update"), approvals.addAddendum); // { note?, files?: [{ id, filename, url }] }
 
-// Procurement & delivery (stage 6). The Operations Coordinator works the BOQ,
-// quotes, orders and checklists (procurement.update); the Procurement Manager
-// signs the items marked theirs (procurement.approve). A price variation is
-// approved through the collaboration module: the coordinator raises a request
-// of kind "approval" (POST /:id/collaboration/requests, department sales for
-// the sales manager or admin for the business owner) and the approver decides
-// it on POST /collaboration/requests/:id/decision. Every write returns the
-// whole job.
+// Procurement & delivery (stage 6). The Operations Coordinator (procurement.update)
+// secures each job's materials: reserve stock from the warehouses (nearest the
+// site first, split across several if need be), request what none can cover
+// from Inventory, and record the Green Deal job. Purchase orders are raised in
+// Inventory (/api/inventory). Every write returns the whole job.
 const procure = requirePermission("procurement.update");
 router.get("/:id/procurement", requireAnyPermission("procurement.read", "leads.read", "estimation.read", "approvals.read"), procurement.getOne);
-router.patch("/:id/procurement/checklist/:section", requireAnyPermission("procurement.update", "procurement.approve"), procurement.checklist); // { patch: { key: answer } } — section: boq | quote | po | receipt | jobCreation
-router.put("/:id/procurement/boq", procure, procurement.boq); // { lines: [{ key, siteQty?, inInventory?, quotedUnitCost?, supplier?, availability?, leadTimeDays? }], add?, remove?, revise?, reason? }
-router.post("/:id/procurement/quotes", procure, procurement.addQuote); // { supplier, total, validUntil?, receivedAt?, note? }
-router.delete("/:id/procurement/quotes/:index", procure, procurement.removeQuote);
-router.post("/:id/procurement/purchase-orders", procure, procurement.createPurchaseOrder); // { supplier, lines, total?, deliveryEta? } → draft
-router.patch("/:id/procurement/purchase-orders/:poId", procure, procurement.updatePurchaseOrder); // { status?, supplier?, lines?, total?, deliveryEta?, scheduledFor?, deliveredAt?, receivedBy? }
-router.delete("/:id/procurement/purchase-orders/:poId", procure, procurement.deletePurchaseOrder); // drafts only
+router.put("/:id/procurement/boq", procure, procurement.boq); // { lines: [{ key, siteQty?, productId? }], add?: [{ item, brand?, unit?, kind?, siteQty, productId? }], remove?: [key] }
+router.post("/:id/procurement/reserve", procure, procurement.reserve); // { boqKey, allocations: [{ warehouseId, quantity }] }
+router.post("/:id/procurement/secure-all", procure, procurement.secureAll); // takes every line from the nearest warehouses with stock
+router.post("/:id/procurement/request-all", procure, procurement.requestAll); // asks Inventory for what no warehouse covers, on every line
+router.post("/:id/procurement/release", procure, procurement.release); // { boqKey?, reservationId? }
+router.post("/:id/procurement/requests", procure, procurement.requestStock); // { boqKey, quantity, note? } → asks Inventory for what no warehouse can cover
+router.delete("/:id/procurement/requests/:requestId", procure, procurement.withdrawRequest); // an open request nobody has ordered
+router.put("/:id/procurement/green-deal", procure, procurement.greenDeal); // { jobId } — blank clears
 
 // Job history: notes people add plus system events (assignments, notifications).
 router.get("/:id/history", readAny, getHistory);
@@ -186,7 +207,7 @@ router.delete("/:id/meetings/:meetingId", write, deleteMeeting);
 // client_document | approval | supplier_quote | purchase_order |
 // delivery_receipt); each comes back with a URL the browser can open directly.
 router.get("/:id/attachments", requireAnyPermission("leads.read", "estimation.read", "approvals.read", "procurement.read"), getAttachments);
-router.post("/:id/attachments", requireAnyPermission("leads.update", "estimation.update", "approvals.update", "procurement.update", "procurement.approve"), uploadSingleFile, createAttachment); // multipart: file + category
+router.post("/:id/attachments", requireAnyPermission("leads.update", "estimation.update", "approvals.update", "procurement.update", "procurement.approve", "construction.update"), uploadSingleFile, createAttachment); // multipart: file + category
 
 // Generic documents (type, stage, label) for every pipeline stage.
 router.get("/:id/documents", readAny, getDocuments);
@@ -262,6 +283,7 @@ router.post("/:id/energy-proposals/:proposalId/pdf", proposalWrite, uploadSingle
 router.delete("/:id/energy-proposals/:proposalId", proposalWrite, energyProposals.remove); // drafts only
 
 router.get("/:id/quote/versions", readAny, getQuoteVersions);
+router.post("/:id/quote/versions/upload", quoteUpload, createUploadedQuoteVersion); // { documentId, grandTotal, quoteNumber? } → the version — a quote PDF sent as it is
 router.post("/:id/quote/versions", estimate, createQuoteVersion); // { snapshot, quoteNumber?, grandTotal? } → the version (+ `quote`, now generated); 409 once generated
 router.post("/:id/quote/draft", estimate, startQuoteDraft); // → the quote, a draft again (409 unless generated)
 
@@ -283,6 +305,8 @@ router.delete("/:id/quote/costs/:costId", estimate, deleteQuoteCost);
 // and sent back with the suggest request as `bill`.
 router.post("/:id/quote/ai/bill", estimate, readAiBill); // { documentId } → { document, reading, model } — nothing saved
 router.post("/:id/quote/ai/suggest", estimate, suggestAiQuote); // { instructions?, bill? } → { project, projectType, summary, items, costs, assumptions, checks, dropped, model, energy? } — nothing saved
+router.post("/:id/quote/external/read", quoteUpload, readExternalQuoteFile); // { documentId, lenient? } → { document, readable, grandTotal, meta, lines, totals, pricesIncludeGst, warnings } (lenient: an unreadable PDF is readable:false, not an error) — nothing saved (the PDF is uploaded first as an attachment, category "external_quote")
+router.post("/:id/quote/external/apply", estimate, applyExternalQuoteRows); // { mode: replace | add, documentId?, supplier?, quoteNumber?, items: [{ itemKey, brand, quantity, unitPrice, discountPct? }] } → quote
 router.post("/:id/quote/ai/apply", estimate, applyAiQuote); // { mode: replace | add, items: [{ itemKey, brand, quantity }], costs?, project?, projectType?, billDocumentId? } → quote
 
 export default router;

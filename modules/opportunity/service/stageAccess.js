@@ -48,7 +48,7 @@ export const STAGE_ADVANCE_PERMISSION = {
     6: "procurement.update", // purchase orders placed, deliveries confirmed
     7: "construction.update", // site works installed and commissioned
     8: "invoicing.update", // milestone billing reconciled
-    9: "warranty.update", // warranty certificates issued and logged
+    9: "warranty.update", // the close-out checklist done and the job finished
     10: "leads.update", // the client's review and any referral captured
     11: "warranty.update", // defects liability and maintenance period closed out
 };
@@ -61,11 +61,13 @@ export const isStageNumber = (value) => Number.isInteger(value) && value >= FIRS
 /**
  * Stages no longer in the pipeline. Stage 4 (Sales closure) was folded into
  * Proposal: the client accepting the proposal sends the job straight to
- * Approvals, as the Sydpro process chart has it. Numbers are never reused, so
- * a record left at a retired stage still reads correctly — it just cannot be
- * advanced into one.
+ * Approvals, as the Sydpro process chart has it. Invoicing (8), referrals (10)
+ * and DLP/O&M (11) are worked from their own pages instead, so Construction
+ * moves on to Close, the last stage. Numbers are never reused, so a record
+ * left at a retired stage still reads correctly — it just cannot be advanced
+ * into one.
  */
-export const RETIRED_STAGES = [4];
+export const RETIRED_STAGES = [4, 8, 10, 11];
 
 /** Stage names as the process chart has them, so a refusal says "out of Invoicing" rather than "out of stage 8". */
 export const STAGE_LABELS = {
@@ -74,10 +76,10 @@ export const STAGE_LABELS = {
     3: "Proposal",
     4: "Sales closure",
     5: "Approvals",
-    6: "Procurement & delivery",
+    6: "Product Allocation",
     7: "Construction",
     8: "Invoicing & payments",
-    9: "Warranty registration",
+    9: "Close",
     10: "Referrals & feedback",
     11: "DLP / O&M",
 };

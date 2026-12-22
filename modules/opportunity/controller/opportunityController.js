@@ -1,4 +1,5 @@
 import { pipeline } from "node:stream/promises";
+import { readExternalQuote, applyExternalQuote } from "../service/externalQuoteService.js";
 import { handOverToProposal } from "../service/estimationHandover.js";
 import {
     listOpportunities,
@@ -8,6 +9,9 @@ import {
     advanceStage,
     deleteLead,
 } from "../service/opportunityService.js";
+import { homeSummary } from "../service/homeSummaryService.js";
+import { getCloseout, setCloseoutItem, finishJob } from "../service/closeoutService.js";
+import { sendFeedbackForm, feedbackLink, recordFeedback, getPublicFeedback, submitPublicFeedback } from "../service/feedbackService.js";
 import {
     listMeetings,
     addMeeting,
@@ -53,6 +57,24 @@ const logAction = (req, opportunity, action, meta = null) =>
         actor: req.user, ctx: req.activity, businessUnitId: opportunity?.businessUnitId ?? req.opportunityUnitId ?? null,
         entityType: "lead", entityId: opportunity?.id ?? req.params.id, entityLabel: opportunity?.number ?? null, action, meta,
     });
+
+// ---- Close (stage 9) ----
+export const closeout = asyncHandler(async (req, res) => successResponse(res, { data: await getCloseout(req.params.id, req.user) }));
+export const tickCloseout = asyncHandler(async (req, res) => successResponse(res, { data: await setCloseoutItem(req.params.id, req.body, req.user) }));
+export const finish = asyncHandler(async (req, res) => successResponse(res, { data: await finishJob(req.params.id, req.user, req.activity) }));
+export const sendFeedback = asyncHandler(async (req, res) => successResponse(res, { data: await sendFeedbackForm(req.params.id, req.body, req.user) }));
+export const copyFeedbackLink = asyncHandler(async (req, res) => successResponse(res, { data: await feedbackLink(req.params.id, req.user) }));
+// Recording it answers with the checklist as it now stands.
+export const saveFeedback = asyncHandler(async (req, res) => {
+    await recordFeedback(req.params.id, req.body, req.user);
+    successResponse(res, { data: await getCloseout(req.params.id, req.user) });
+});
+export const publicFeedback = asyncHandler(async (req, res) => successResponse(res, { data: await getPublicFeedback(req.params.token) }));
+export const publicFeedbackSubmit = asyncHandler(async (req, res) => successResponse(res, { data: await submitPublicFeedback(req.params.token, req.body) }));
+
+export const summary = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await homeSummary(req.query, req.user) });
+});
 
 export const getAll = asyncHandler(async (req, res) => {
     const { rows, total, page, pageSize, totals } = await listOpportunities(req.query, req.user);
@@ -281,6 +303,13 @@ export const createQuoteVersion = asyncHandler(async (req, res) => {
     successResponse(res, { data: version }, 201);
 });
 
+/** Saves an uploaded quote PDF as the next version, to be sent as it is. */
+export const createUploadedQuoteVersion = asyncHandler(async (req, res) => {
+    const version = await quotes.createUploadedVersion(req.params.id, req.body, req.user);
+
+    successResponse(res, { data: version }, 201);
+});
+
 /** Starts a new quote from the generated one — a draft again, pre-filled. */
 export const startQuoteDraft = asyncHandler(async (req, res) => {
     const quote = await quotes.startDraft(req.params.id, req.user);
@@ -356,6 +385,16 @@ export const readAiBill = asyncHandler(async (req, res) => {
     const reading = await readEnergyBill(req.params.id, req.body);
 
     successResponse(res, { data: reading });
+});
+
+/** An external quote PDF read into rows — nothing saved. */
+export const readExternalQuoteFile = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await readExternalQuote(req.params.id, req.body) });
+});
+
+/** Puts the approved, product-matched rows of an external quote into the draft. */
+export const applyExternalQuoteRows = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await applyExternalQuote(req.params.id, req.body, req.user) });
 });
 
 /** Puts the lines the estimator kept from a suggestion into the draft. */

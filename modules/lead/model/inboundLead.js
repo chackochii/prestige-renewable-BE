@@ -40,7 +40,7 @@ export default (sequelize, DataTypes) => {
             message: { type: DataTypes.TEXT },
 
             // Attribution — generic across platforms (Google ad group ≙ Meta
-            // adset ≙ LinkedIn creative); raw ids stay in payload.
+            // adset); raw ids stay in payload.
             campaignId: { type: DataTypes.STRING },
             campaignName: { type: DataTypes.STRING },
             adGroupId: { type: DataTypes.STRING },

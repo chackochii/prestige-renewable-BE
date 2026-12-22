@@ -27,7 +27,7 @@ export const TEAM_ROLES = {
     sales: ["SMM", "SSREP", "SREP"],
 };
 
-export const TEAM_LABELS = { crew: "Installation crew", operations: "Operations", procurement: "Procurement", om: "O&M", sales: "Sales" };
+export const TEAM_LABELS = { crew: "Installation crew", operations: "Operations", procurement: "Product Allocation", om: "O&M", sales: "Sales" };
 
 export const teamForJobType = (jobType) => JOB_TYPE_TEAM[jobType] ?? "operations";
 
