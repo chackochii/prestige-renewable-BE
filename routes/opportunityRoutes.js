@@ -2,6 +2,12 @@ import { Router } from "express";
 import {
     getAll,
     summary,
+    closeout,
+    tickCloseout,
+    finish,
+    sendFeedback,
+    copyFeedbackLink,
+    saveFeedback,
     getOne,
     create,
     update,
@@ -72,6 +78,8 @@ const router = Router();
 const read = requirePermission("leads.read");
 const write = requirePermission("leads.update");
 const estimate = requirePermission("estimation.update"); // stage-2 work; independent of leads.update
+// An uploaded quote PDF: estimators save it in estimation, sales upload one at the proposal stage to send it.
+const quoteUpload = requireAnyPermission("estimation.update", "leads.update");
 const readAny = requireAnyPermission("leads.read", "estimation.read");
 
 // Every opportunity route needs a signed-in user; the file route also accepts
@@ -121,6 +129,15 @@ router.use("/:id", requireOpportunityAccess);
 router.get("/", read, requireUnitAccess((req) => req.query.businessUnitId), getAll); // ?businessUnitId=&stage=&minStage=&maxStage=&lifecycle=&status=&hasBill=&hasQuote=&search=&referred=&sort=&totals=&page=&pageSize=
 router.post("/", requirePermission("leads.create"), requireUnitAccess((req) => req.body?.businessUnitId), create); // lead payload + businessUnitId
 router.get("/:id", readAny, getOne);
+
+// Close (stage 9): the last checklist, then the job is finished.
+router.get("/:id/closeout", requirePermission("warranty.read"), closeout); // → { stage, lifecycle, items: [{ key, label, kind, done, detail, fix?, tab?, at? }], ready }
+router.put("/:id/closeout", requirePermission("warranty.update"), tickCloseout); // { key, done } — the items ticked by hand
+router.post("/:id/finish", requirePermission("warranty.update"), finish); // every item done → lifecycle Closed
+// The client's feedback form: send its link, or fill it in for them.
+router.post("/:id/closeout/feedback/send", requirePermission("warranty.update"), sendFeedback); // { via, to } → { linkToken }
+router.post("/:id/closeout/feedback/link", requirePermission("warranty.update"), copyFeedbackLink); // → { linkToken }
+router.put("/:id/closeout/feedback", requirePermission("warranty.update"), saveFeedback); // the answers, or { declined, comments }
 router.patch("/:id", write, update); // lead fields, all optional
 // Advancing is gated per stage, not once for the whole pipeline: this only
 // filters out people who own no stage at all, and advanceStage then demands the
@@ -190,7 +207,7 @@ router.delete("/:id/meetings/:meetingId", write, deleteMeeting);
 // client_document | approval | supplier_quote | purchase_order |
 // delivery_receipt); each comes back with a URL the browser can open directly.
 router.get("/:id/attachments", requireAnyPermission("leads.read", "estimation.read", "approvals.read", "procurement.read"), getAttachments);
-router.post("/:id/attachments", requireAnyPermission("leads.update", "estimation.update", "approvals.update", "procurement.update", "procurement.approve"), uploadSingleFile, createAttachment); // multipart: file + category
+router.post("/:id/attachments", requireAnyPermission("leads.update", "estimation.update", "approvals.update", "procurement.update", "procurement.approve", "construction.update"), uploadSingleFile, createAttachment); // multipart: file + category
 
 // Generic documents (type, stage, label) for every pipeline stage.
 router.get("/:id/documents", readAny, getDocuments);
@@ -266,7 +283,7 @@ router.post("/:id/energy-proposals/:proposalId/pdf", proposalWrite, uploadSingle
 router.delete("/:id/energy-proposals/:proposalId", proposalWrite, energyProposals.remove); // drafts only
 
 router.get("/:id/quote/versions", readAny, getQuoteVersions);
-router.post("/:id/quote/versions/upload", estimate, createUploadedQuoteVersion); // { documentId, grandTotal, quoteNumber? } → the version — a quote PDF sent as it is
+router.post("/:id/quote/versions/upload", quoteUpload, createUploadedQuoteVersion); // { documentId, grandTotal, quoteNumber? } → the version — a quote PDF sent as it is
 router.post("/:id/quote/versions", estimate, createQuoteVersion); // { snapshot, quoteNumber?, grandTotal? } → the version (+ `quote`, now generated); 409 once generated
 router.post("/:id/quote/draft", estimate, startQuoteDraft); // → the quote, a draft again (409 unless generated)
 
@@ -288,7 +305,7 @@ router.delete("/:id/quote/costs/:costId", estimate, deleteQuoteCost);
 // and sent back with the suggest request as `bill`.
 router.post("/:id/quote/ai/bill", estimate, readAiBill); // { documentId } → { document, reading, model } — nothing saved
 router.post("/:id/quote/ai/suggest", estimate, suggestAiQuote); // { instructions?, bill? } → { project, projectType, summary, items, costs, assumptions, checks, dropped, model, energy? } — nothing saved
-router.post("/:id/quote/external/read", estimate, readExternalQuoteFile); // { documentId } → { document, meta, lines, totals, pricesIncludeGst, warnings } — nothing saved (the PDF is uploaded first as an attachment, category "external_quote")
+router.post("/:id/quote/external/read", quoteUpload, readExternalQuoteFile); // { documentId, lenient? } → { document, readable, grandTotal, meta, lines, totals, pricesIncludeGst, warnings } (lenient: an unreadable PDF is readable:false, not an error) — nothing saved (the PDF is uploaded first as an attachment, category "external_quote")
 router.post("/:id/quote/external/apply", estimate, applyExternalQuoteRows); // { mode: replace | add, documentId?, supplier?, quoteNumber?, items: [{ itemKey, brand, quantity, unitPrice, discountPct? }] } → quote
 router.post("/:id/quote/ai/apply", estimate, applyAiQuote); // { mode: replace | add, items: [{ itemKey, brand, quantity }], costs?, project?, projectType?, billDocumentId? } → quote
 

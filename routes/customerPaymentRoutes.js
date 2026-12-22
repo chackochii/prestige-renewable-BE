@@ -1,7 +1,8 @@
 import { Router } from "express";
 import * as payments from "../modules/finance/controller/customerPaymentController.js";
+import * as plans from "../modules/finance/controller/invoicePlanController.js";
 import tokenValidator from "../middleware/tokenValidator.js";
-import requirePermission from "../middleware/requirePermission.js";
+import requirePermission, { requireAnyPermission } from "../middleware/requirePermission.js";
 import { requireUnitAccess } from "../middleware/requireUnitAccess.js";
 
 const router = Router();
@@ -12,6 +13,10 @@ router.use(tokenValidator);
 // Guarded by the invoicing permissions (finance), the same module as billing.
 router.get("/", requirePermission("invoicing.read"), requireUnitAccess((req) => req.query.businessUnitId), payments.getAll); // ?businessUnitId=&opportunityId=&projectId=&status=&outstanding=1&search=&page=&pageSize= → rows + totals
 router.post("/", requirePermission("invoicing.create"), payments.create); // { opportunityId, description, amountEx | amountInc, gstRatePct?, milestone?, dueAt?, invoiceNumber?, projectId?, notes? }
+// A job's invoice plan: the stages its accepted value is billed in and each one's share. The stages still to be
+// invoiced are balanced to 100% whenever an invoice is raised, changed or cancelled (invoicePlanService).
+router.get("/plan/:opportunityId", requirePermission("invoicing.read"), plans.getPlan); // → { opportunityId, contract, saved, stages: [{ key, label, percent }], raisedPercent, remainingPercent }
+router.put("/plan/:opportunityId", requireAnyPermission("invoicing.create", "invoicing.update"), plans.savePlan); // { stages: [{ key, label, percent }], changedKey? } → the same, balanced and saved
 router.get("/:id", requirePermission("invoicing.read"), payments.getOne);
 router.patch("/:id", requirePermission("invoicing.update"), payments.update); // any create field; status: cancelled | unpaid
 router.post("/:id/receipts", requirePermission("invoicing.update"), payments.addReceipt); // { amount, receivedAt?, method?, reference?, note? }

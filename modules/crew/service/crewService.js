@@ -8,8 +8,9 @@ import { oneLine, multiLine } from "../../../utils/text.js";
 import { assertUnitAccess } from "../../../utils/unitScope.js";
 import { CREW_TYPES } from "../model/crew.js";
 import { CREW_DAY_STATES } from "../model/crewDay.js";
+import { covers } from "../availability.js";
 
-const { Crew, CrewDay, Opportunity, sequelize } = db;
+const { Crew, CrewBooking, CrewDay, Opportunity, sequelize } = db;
 
 const httpError = (status, message, errors) => Object.assign(new Error(message), { status, ...(errors ? { errors } : {}) });
 
@@ -133,8 +134,10 @@ const today = () => isoOf(new Date());
 
 /**
  * ?businessUnitId= &from=YYYY-MM-DD &to=YYYY-MM-DD → every crew of the unit, internal and external,
- * with its days in that range that are not free: { from, to, days: { [crewId]: { "YYYY-MM-DD": state } },
- * held: { [crewId]: { "YYYY-MM-DD": { id, number } } } } - held are the days booked for a job (crew & dates locked).
+ * with the days it marked in that range: { from, to, days: { [crewId]: { "YYYY-MM-DD": state } },
+ * held: { [crewId]: { "YYYY-MM-DD": [{ id, number, part }] } } }.
+ * state: full / first / second = free all day / morning / afternoon; leave / unavailable = away; a day
+ * with no entry has not been marked. held are the jobs the crew is booked on (crew & dates locked).
  * Defaults to today and the 120 days after; at most 400 days at a time.
  */
 export const crewAvailability = async (query = {}, actor) => {
@@ -149,23 +152,25 @@ export const crewAvailability = async (query = {}, actor) => {
     const days = Object.fromEntries(crews.map((c) => [c.id, {}]));
     const held = {};
     if (crews.length) {
-        const rows = await CrewDay.findAll({
-            where: { crewId: { [Op.in]: crews.map((c) => c.id) }, day: { [Op.between]: [from, to] } },
-            attributes: ["crewId", "day", "state", "opportunityId"],
+        const where = { crewId: { [Op.in]: crews.map((c) => c.id) }, day: { [Op.between]: [from, to] } };
+        const rows = await CrewDay.findAll({ where, attributes: ["crewId", "day", "state"], raw: true });
+        for (const r of rows) days[r.crewId][r.day] = r.state;
+        const bookings = await CrewBooking.findAll({
+            where,
+            attributes: ["crewId", "day", "part", "opportunityId"],
             include: [{ model: Opportunity, as: "job", attributes: ["id", "number"], required: false }],
+            order: [["id", "ASC"]],
         });
-        for (const r of rows) {
-            days[r.crewId][r.day] = r.state;
-            // A day held for a job says which, so the calendar can show it and not let it be painted over.
-            if (r.opportunityId) (held[r.crewId] ??= {})[r.day] = { id: r.opportunityId, number: r.job?.number ?? null };
-        }
+        for (const b of bookings) ((held[b.crewId] ??= {})[b.day] ??= []).push({ id: b.opportunityId, number: b.job?.number ?? null, part: b.part });
     }
     return { from, to, days, held };
 };
 
 /**
- * { days: { "YYYY-MM-DD": "full" | "first" | "second" | "leave" | "unavailable" | "free" } } → the crew's
- * calendar changed for those days ("free" clears a day). Returns the days as they now stand.
+ * { days: { "YYYY-MM-DD": "full" | "first" | "second" | "leave" | "unavailable" | "none" } } → the crew's
+ * calendar changed for those days ("none" takes the mark off a day). full / first / second say the crew is
+ * free that day; leave / unavailable say it is away. Returns the days as they now stand.
+ * A day a job has booked the crew on can only change to a mark that still leaves the booked time free.
  */
 export const setCrewDays = async (id, body = {}, actor) => {
     const crew = await loadCrew(id, actor);
@@ -176,18 +181,30 @@ export const setCrewDays = async (id, body = {}, actor) => {
     const latest = addDays(today(), 800);
     const set = [];
     const clear = [];
+    const next = new Map(); // day → the mark it is to have, or null
     for (const [day, state] of entries) {
         if (!validDay(day)) throw httpError(400, `"${day}" is not a date like 2026-12-21`);
         if (day < earliest || day > latest) throw httpError(400, `${day} is outside the days a calendar can hold`);
-        if (state === "free" || state === null) clear.push(day);
-        else if (CREW_DAY_STATES.includes(state)) set.push({ crewId: crew.id, day, state, updatedById: actor?.id ?? null });
-        else throw httpError(400, `${day}: state must be one of: free, ${CREW_DAY_STATES.join(", ")}`);
+        if (state === "none" || state === "clear" || state === null) {
+            clear.push(day);
+            next.set(day, null);
+        } else if (CREW_DAY_STATES.includes(state)) {
+            set.push({ crewId: crew.id, day, state, updatedById: actor?.id ?? null });
+            next.set(day, state);
+        } else throw httpError(400, `${day}: state must be one of: none, ${CREW_DAY_STATES.join(", ")}`);
     }
-    // Days booked for a job belong to that job: they are freed by releasing the job's crew, not painted over.
-    const heldRows = await CrewDay.findAll({ where: { crewId: crew.id, day: { [Op.in]: [...set.map((s) => s.day), ...clear] }, opportunityId: { [Op.ne]: null } }, include: [{ model: Opportunity, as: "job", attributes: ["number"] }] });
-    if (heldRows.length)
-        throw httpError(409, `${heldRows.map((r) => `${r.day} is booked for ${r.job?.number ?? "a job"}`).join("; ")} - release it from the job's Lock crew & date step first`);
     await sequelize.transaction(async (transaction) => {
+        // Bookings and calendar changes for one crew go one at a time, so a day is never booked and taken away together.
+        await Crew.findOne({ where: { id: crew.id }, lock: transaction.LOCK.UPDATE, transaction });
+        const booked = await CrewBooking.findAll({
+            where: { crewId: crew.id, day: { [Op.in]: [...next.keys()] } },
+            include: [{ model: Opportunity, as: "job", attributes: ["number"], required: false }],
+            order: [["day", "ASC"], ["id", "ASC"]],
+            transaction,
+        });
+        const blocked = booked.filter((b) => !covers(next.get(b.day), b.part));
+        if (blocked.length)
+            throw httpError(409, `${blocked.map((b) => `${b.day} is booked for ${b.job?.number ?? "a job"}`).join("; ")} - release it from the job's Lock crew & date step first`);
         if (clear.length) await CrewDay.destroy({ where: { crewId: crew.id, day: { [Op.in]: clear } }, transaction });
         if (set.length) await CrewDay.bulkCreate(set, { transaction, updateOnDuplicate: ["state", "updatedById", "updatedAt"], conflictAttributes: ["crewId", "day"] });
     });

@@ -1,14 +1,19 @@
-import { getConstruction, saveConstruction, offerSlots, confirmSlot, lockSchedule, releaseSchedule } from "../service/constructionService.js";
+import { getConstruction, saveConstruction, lockSchedule, releaseSchedule } from "../service/constructionService.js";
+import * as customerDates from "../service/customerDatesService.js";
 import { pipeline } from "node:stream/promises";
 import * as crewForms from "../service/crewFormService.js";
 import { sendPreStart, preStartLink, getPublicPreStart, approvePreStartPart, getPublicPreStartFile } from "../service/preStartService.js";
+import { shareCcew, ccewLink, getPublicClientDocument, getPublicClientDocumentFile } from "../service/docShareService.js";
 import asyncHandler from "../../../utils/asyncHandler.js";
 import { successResponse } from "../../../utils/apiResponse.js";
 
 export const getOne = asyncHandler(async (req, res) => successResponse(res, { data: await getConstruction(req.params.opportunityId, req.user) }));
 export const save = asyncHandler(async (req, res) => successResponse(res, { data: await saveConstruction(req.params.opportunityId, req.body, req.user) }));
-export const slots = asyncHandler(async (req, res) => successResponse(res, { data: await offerSlots(req.params.opportunityId, req.body, req.user) }));
-export const confirm = asyncHandler(async (req, res) => successResponse(res, { data: await confirmSlot(req.params.opportunityId, req.body, req.user) }));
+export const slots = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.changeCustomerDates(req.params.opportunityId, req.body, req.user) }));
+export const shareSlots = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.shareCustomerDates(req.params.opportunityId, req.body, req.user) }));
+export const slotsLink = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.customerDatesLink(req.params.opportunityId, req.user) }));
+export const publicDates = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.getPublicCustomerDates(req.params.token) }));
+export const submitDates = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.submitPublicCustomerDates(req.params.token, req.body) }));
 export const lock = asyncHandler(async (req, res) => successResponse(res, { data: await lockSchedule(req.params.opportunityId, req.body, req.user) }));
 export const release = asyncHandler(async (req, res) => successResponse(res, { data: await releaseSchedule(req.params.opportunityId, req.user) }));
 
@@ -16,15 +21,18 @@ export const release = asyncHandler(async (req, res) => successResponse(res, { d
 export const sendPack = asyncHandler(async (req, res) => successResponse(res, { data: await sendPreStart(req.params.opportunityId, req.body, req.user) }));
 export const packLink = asyncHandler(async (req, res) => successResponse(res, { data: await preStartLink(req.params.opportunityId, req.user) }));
 
+// ---- Documents shared with the client ----
+export const sendCcew = asyncHandler(async (req, res) => successResponse(res, { data: await shareCcew(req.params.opportunityId, req.body, req.user) }));
+export const ccewShareLink = asyncHandler(async (req, res) => successResponse(res, { data: await ccewLink(req.params.opportunityId, req.user) }));
+
 // The crew's link (no sign-in; the token is the authority).
 export const publicPack = asyncHandler(async (req, res) => {
     res.set("Cache-Control", "no-store");
     successResponse(res, { data: await getPublicPreStart(req.params.token) });
 });
 export const approvePack = asyncHandler(async (req, res) => successResponse(res, { data: await approvePreStartPart(req.params.token, req.body) }));
-export const publicPackFile = asyncHandler(async (req, res) => {
-    res.set("Cache-Control", "no-store");
-    const { doc, file } = await getPublicPreStartFile(req.params.token);
+/** Sends an uploaded file to someone who came in by a link: PDFs and photos open in the browser. */
+const sendPublicFile = async (res, { doc, file }) => {
     res.set({
         "Content-Type": /^(image\/|application\/pdf$)/.test(doc.mime || "") ? doc.mime : "application/octet-stream",
         "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(doc.name)}`,
@@ -37,6 +45,21 @@ export const publicPackFile = asyncHandler(async (req, res) => {
     } catch (err) {
         if (err.code !== "ERR_STREAM_PREMATURE_CLOSE") throw err;
     }
+};
+
+export const publicPackFile = asyncHandler(async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    await sendPublicFile(res, await getPublicPreStartFile(req.params.token));
+});
+
+// The client's link to a shared document.
+export const publicClientDocument = asyncHandler(async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    successResponse(res, { data: await getPublicClientDocument(req.params.token) });
+});
+export const publicClientDocumentFile = asyncHandler(async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    await sendPublicFile(res, await getPublicClientDocumentFile(req.params.token));
 });
 
 // ---- Crew forms (Install & commission, ...) ----

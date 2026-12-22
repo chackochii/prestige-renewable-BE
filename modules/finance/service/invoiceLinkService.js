@@ -11,7 +11,8 @@ import { addAttachment, extensionOf, removeDocument } from "../../opportunity/se
 import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService.js";
 import { assignedUserIds, customerLabel } from "../../opportunity/service/opportunityPeople.js";
 import { RECEIPT_METHODS } from "../model/customerPayment.js";
-import { httpError, isBlank, optionalText, optionalLongText, money, dateOnly, oneOf, today, round2 } from "../../equipment/service/shared.js";
+import { httpError, isBlank, optionalText, optionalLongText, money, oneOf, today, round2 } from "../../equipment/service/shared.js";
+import { calendarDate } from "./invoiceRules.js";
 import { addReceipt, getPayment, loadPayment, receivedOf, statusOf } from "./customerPaymentService.js";
 
 const { CustomerPayment, Opportunity, BusinessUnit, sequelize } = db;
@@ -150,6 +151,7 @@ export const acceptPublicInvoice = async (token, payload = {}) => {
     const row = await found(token);
     const name = clean(payload.name, 120);
     if (!name) throw httpError(400, "Enter your name to accept the invoice");
+    if (name.length < 2 || !/\p{L}/u.test(name)) throw httpError(400, "Enter your full name to accept the invoice");
     let accepted = false;
     await locked(row, (current) => {
         assertOpen(current);
@@ -178,8 +180,7 @@ export const submitPublicReceipt = async (token, file, payload = {}) => {
     const amount = money(payload.amount, "amount", { min: 0.01 });
     const balance = round2(Number(row.amountInc) - receivedOf(row));
     if (amount > balance + 0.005) throw httpError(400, `Only ${fmt(balance)} is owing on this invoice`);
-    const paidAt = dateOnly(payload.paidAt, "date paid");
-    if (!paidAt) throw httpError(400, "Enter the date you paid");
+    const paidAt = calendarDate(payload.paidAt, "date paid", { allowNull: false });
     if (paidAt > today(row.businessUnit)) throw httpError(400, "The date paid cannot be in the future");
     const method = isBlank(payload.method) ? "bank_transfer" : oneOf(payload.method, RECEIPT_METHODS, "method");
     const reference = optionalText(payload.reference, "reference", 120);

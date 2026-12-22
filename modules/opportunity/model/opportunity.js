@@ -1,7 +1,7 @@
 // Pipeline stages (see stageAccess.js for the names and who owns each):
 // 1 Leads & marketing · 2 Estimation · 3 Proposal · (4 Sales closure — retired, see stageAccess.RETIRED_STAGES)
 // 5 Approvals · 6 Procurement & delivery · 7 Construction · 8 Invoicing & payments
-// 9 Warranty registration · 10 Referrals & feedback · 11 DLP / O&M
+// 9 Close · 10 Referrals & feedback · 11 DLP / O&M
 
 // Lead-checklist option keys. These mirror
 // prestige-fe/src/features/leads/propertyOptions.js — keep them in step, the

@@ -515,6 +515,9 @@ export const createVersion = async (id, payload = {}, actor) => {
 export const createUploadedVersion = async (id, payload = {}, actor) => {
     const opportunity = await loadOpportunity(id);
     if (!opportunity) throw httpError(404, "Opportunity not found");
+    // The quote is worked on in estimation (stage 2) and sent from the proposal stage (3) — sales upload one there.
+    if (opportunity.lifecycle !== "Active" || ![2, 3].includes(Number(opportunity.stage)))
+        throw httpError(409, "A quote can only be uploaded while the job is in estimation or at the proposal stage");
     const doc = await db.Document.findOne({ where: { id: parseId(payload.documentId, "documentId"), opportunityId: opportunity.id } });
     if (!doc) throw httpError(404, "That document is not on this job");
     if (doc.mime !== "application/pdf" && !/\.pdf$/i.test(doc.name || "")) throw httpError(400, `"${doc.name}" is not a PDF`);

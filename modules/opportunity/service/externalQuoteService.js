@@ -359,7 +359,7 @@ const readTable = (pages) => {
 export const parseQuotePdf = async (bytes) => {
     const pages = await readPages(bytes);
     if (!pages.some((lines) => lines.length))
-        throw httpError(422, "This PDF has no text to read — it looks like a scan or a picture. Upload the quote as a digitally created PDF.");
+        throw httpError(422, "This PDF has no text to read — it looks like a scan or a picture.");
 
     const warnings = [];
     let { rows, usedHeader } = readTable(pages);
@@ -400,11 +400,34 @@ export const parseQuotePdf = async (bytes) => {
     return { method: usedHeader ? "table" : method, meta: readMeta(pages), lines, totals: { ...totals, rowsTotal: sum }, pricesIncludeGst, warnings };
 };
 
+/** The figures a PDF states (quote number, totals), read as far as they can be; never throws. */
+const readFigures = async (bytes) => {
+    try {
+        const pages = await readPages(bytes);
+        return { meta: readMeta(pages), totals: readTotals(pages) };
+    } catch {
+        return { meta: { quoteNumber: null, quoteDate: null, supplier: null }, totals: { subtotal: null, gst: null, total: null } };
+    }
+};
+
+/** The amount the customer pays, incl. GST, as far as the PDF's totals tell. */
+const grandTotalOf = (totals) => {
+    if (totals.total !== null && totals.total > 0) return round2(totals.total);
+    if (totals.subtotal !== null && totals.gst !== null && totals.subtotal + totals.gst > 0) return round2(totals.subtotal + totals.gst);
+    return null;
+};
+
 /**
- * { documentId } — a PDF on this job's documents → { document, meta, lines,
- * totals, pricesIncludeGst, warnings, method }. Nothing is saved.
+ * { documentId, lenient? } — a PDF on this job's documents → { document,
+ * readable, grandTotal, meta, lines, totals, pricesIncludeGst, warnings, method }.
+ * Nothing is saved.
  *   lines: [{ description, code, quantity, unit, unitPrice, discountPct,
  *             amount, check, suggestion: { itemKey, brand, score } | null }]
+ *
+ * By default a PDF that cannot be read into rows is an error. With `lenient`
+ * it is an answer instead — `readable: false`, the reason in `warnings`, and
+ * whatever figures could still be found (quote number, total) — so the PDF can
+ * be used as the quote itself, as the file it is.
  */
 export const readExternalQuote = async (id, payload = {}) => {
     const opportunity = await Opportunity.findByPk(parseId(id, "opportunity id"));
@@ -413,14 +436,36 @@ export const readExternalQuote = async (id, payload = {}) => {
     if (!doc) throw httpError(404, "That document is not on this job");
     const mime = doc.mime || MIME_BY_EXTENSION[extensionOf(doc.name)] || "";
     if (mime !== "application/pdf") throw httpError(400, `An external quote is read from a PDF — "${doc.name}" is not one`);
+    const document = { id: doc.id, filename: doc.name, mime };
+    const lenient = payload.lenient === true || payload.lenient === "true";
 
-    const parsed = await parseQuotePdf(await fileBytes(doc));
-    const catalog = await priceList({ businessUnitId: opportunity.businessUnitId }, null);
-    return {
-        document: { id: doc.id, filename: doc.name, mime },
-        ...parsed,
-        lines: parsed.lines.map((line) => ({ ...line, suggestion: suggest(line, catalog) })),
-    };
+    const unreadable = async (error, bytes) => ({
+        document,
+        readable: false,
+        method: null,
+        ...(bytes ? await readFigures(bytes) : { meta: { quoteNumber: null, quoteDate: null, supplier: null }, totals: { subtotal: null, gst: null, total: null } }),
+        lines: [],
+        pricesIncludeGst: null,
+        warnings: [error.message],
+    });
+    const withTotal = (answer) => ({ ...answer, grandTotal: grandTotalOf(answer.totals) });
+
+    let bytes = null;
+    try {
+        bytes = await fileBytes(doc);
+        const parsed = await parseQuotePdf(bytes);
+        const catalog = await priceList({ businessUnitId: opportunity.businessUnitId }, null);
+        return withTotal({
+            document,
+            readable: true,
+            ...parsed,
+            lines: parsed.lines.map((line) => ({ ...line, suggestion: suggest(line, catalog) })),
+        });
+    } catch (error) {
+        // Only "this PDF cannot be read" is forgiven; a missing file or a database failure is still an error.
+        if (!lenient || ![413, 422].includes(error.status)) throw error;
+        return withTotal(await unreadable(error, bytes));
+    }
 };
 
 // ---- Approving ----------------------------------------------------------------------------------

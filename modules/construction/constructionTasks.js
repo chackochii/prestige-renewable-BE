@@ -3,7 +3,7 @@
 // constants/constructionTasks.js) must name the same keys.
 export const CONSTRUCTION_TASKS = [
     ["crew_availability", "Crew availability"],
-    ["customer_slots", "Customer slots"],
+    ["customer_slots", "Customer dates"],
     ["lock_crew", "Lock crew & date"],
     ["job_details", "Job details to crew"],
     ["boq_signoff", "BOQ sign-off"],
@@ -17,4 +17,5 @@ export const CONSTRUCTION_TASKS = [
     ["extra_materials", "Extra materials"],
     ["serials", "Warranty & serial numbers"],
     ["handover", "Handover to the client"],
+    ["share_docs", "Share documents"],
 ];

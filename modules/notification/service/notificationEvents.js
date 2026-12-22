@@ -13,6 +13,7 @@ export const NOTIFICATION_EVENTS = {
     "assignment.coordinator": { label: "Operations coordinator assigned", priority: "high" },
     "stage.advanced": { label: "Record moved to the next stage", priority: "medium" },
     "lifecycle.changed": { label: "Record marked won, lost or closed", priority: "medium" },
+    "feedback.received": { label: "A client sent their feedback", priority: "medium" },
     "sla.overdue": { label: "SLA overdue", priority: "high" },
     "lead.captured": { label: "New lead captured", priority: "medium" },
     // An ad-platform lead landed in the inbox (modules/lead/service/inboundLeadService).
@@ -27,6 +28,7 @@ export const NOTIFICATION_EVENTS = {
     "inventory.po.approval_needed": { label: "Purchase order waiting for approval", priority: "high" },
     "construction.prestart.crew_approved": { label: "The crew approved part of the pre-start pack", priority: "medium" },
     "construction.crewform.submitted": { label: "The crew submitted their install form", priority: "medium" },
+    "construction.dates.picked": { label: "The customer chose their available dates", priority: "medium" },
     "inventory.purchase_order.responded": { label: "Supplier accepted or rejected a purchase order", priority: "high" },
     "inventory.purchase_order.received": { label: "Materials arrived for a job", priority: "medium" },
     "inventory.stock_request": { label: "Product Allocation asked Inventory for stock", priority: "medium" },

@@ -684,6 +684,11 @@ export const updateLead = async (id, payload = {}, actor, ctx = null) => {
         assertApprovalKeys(fields.requiredApprovals, await BusinessUnit.findByPk(opportunity.businessUnitId), opportunity);
     if (payload.lifecycle !== undefined) fields.lifecycle = payload.lifecycle; // model validates the value
     const lifecycleWas = opportunity.lifecycle;
+    // From construction on, a job is closed by finishing its checklist (closeoutService).
+    if (fields.lifecycle === "Closed" && lifecycleWas !== "Closed" && opportunity.stage >= CONSTRUCTION_STAGE)
+        throw httpError(400, "Finish the job from its Close stage: its checklist has to be complete");
+    // Reopened: it is no longer finished.
+    if (lifecycleWas === "Closed" && fields.lifecycle === "Active") Object.assign(fields, { closedAt: null, closureChecklistComplete: false });
 
     // A lead edited after it was handed over leaves a mark the estimator's
     // screen picks up (cleared by estimation/acknowledge-lead-change).

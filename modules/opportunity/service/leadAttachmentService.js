@@ -65,6 +65,7 @@ export const ATTACHMENT_CATEGORIES = {
     construction_photo: "site_photo", // install, labelling, commissioning and clean-up photos (Green Deal)
     extra_bill: "other", // the bill or receipt for extra materials used on site
     swms: "certificate", // the signed SWMS from the construction pre-start pack
+    ccew: "certificate", // the Certificate of Compliance for Electrical Work, shared with the client
 };
 // A document without a recorded category reads as the one its type was most
 // often uploaded under — "evidence" is a client document unless the row says

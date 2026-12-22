@@ -14,6 +14,7 @@ import * as inventory from "../modules/inventory/controller/inventoryController.
 import * as construction from "../modules/construction/controller/constructionController.js";
 import * as proposal from "../modules/opportunity/controller/proposalController.js";
 import * as invoice from "../modules/finance/controller/customerPaymentController.js";
+import * as opportunity from "../modules/opportunity/controller/opportunityController.js";
 import rateLimit from "../middleware/rateLimit.js";
 import { uploadSingleFile } from "../middleware/upload.js";
 import { errorResponse } from "../utils/apiResponse.js";
@@ -93,6 +94,17 @@ router.get("/crew-pre-start/:token", proposalRead, construction.publicPack); // 
 router.get("/crew-pre-start/:token/swms", proposalRead, construction.publicPackFile); // the signed SWMS the office uploaded
 router.post("/crew-pre-start/:token/approve", bodySizeGuard, crewApprove, construction.approvePack); // { part: job_details|boq_signoff|tools|swms, name } → the pack, with the approval added
 
+// ---- Documents shared with a client -----------------------------------------
+// The link in the message the office sent (Construction → Share documents):
+// one signed token, one file.
+router.get("/client-documents/:token", proposalRead, construction.publicClientDocument); // → { number, customer, site, document: { title, name }, sharedAt, business }
+router.get("/client-documents/:token/file", proposalRead, construction.publicClientDocumentFile);
+
+// The client's feedback form, sent from the Close stage.
+const feedbackSubmit = rateLimit({ name: "feedback-submit", windowMs: 15 * 60 * 1000, max: 10, key: (req) => `feedback:${req.params.token}` });
+router.get("/feedback/:token", proposalRead, opportunity.publicFeedback); // → { number, firstName, site, open, business }
+router.post("/feedback/:token", feedbackSubmit, opportunity.publicFeedbackSubmit); // { rating, recommend, workmanship?, communication?, comments?, issues?, allowTestimonial? }
+
 // ---- Crew form link (Install & commission, Extra materials, Warranty & handover) ----
 // The WhatsApp / email link to the crew: a signed token for one sent form. The
 // crew fill it in and upload photos from their phones (the limits are per link,
@@ -109,6 +121,13 @@ router.get("/crew-form/:token/photos/:photoId", proposalRead, construction.formP
 router.post("/crew-form/:token/bills", crewFormUpload, construction.requireFormUploads, uploadSingleFile, construction.uploadFormBill); // multipart: file + section → { file, files } (extra-materials bills: PDF or photo)
 router.delete("/crew-form/:token/bills/:billId", crewFormSave, construction.removeFormBill); // → { files } of its section
 router.post("/crew-form/:token/submit", bodySizeGuard, crewFormSubmit, construction.submitForm); // { name } → the form, submitted
+
+// The customer's date picker (Construction → Crew & dates): the days they can
+// do for the install. A signed token for one job; they can change their answer
+// until the crew is booked.
+const datesSubmit = rateLimit({ name: "customer-dates", windowMs: 15 * 60 * 1000, max: 20, key: (req) => `customer-dates:${req.params.token}` });
+router.get("/customer-dates/:token", proposalRead, construction.publicDates); // → { number, firstName, site, state, days, picked, booked, business }
+router.post("/customer-dates/:token", bodySizeGuard, datesSubmit, construction.submitDates); // { name, slots: [{ date, time }] } → the same, answered
 
 // The customer's invoice, from the link in the email that carried it: they
 // accept it and upload their payment receipt for the office to check.

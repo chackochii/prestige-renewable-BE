@@ -14,7 +14,9 @@ import { notify } from "../../notification/service/notificationService.js";
 import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService.js";
 import { assignedUserIds, customerLabel } from "../../opportunity/service/opportunityPeople.js";
 import { PAYMENT_STATUSES, RECEIPT_METHODS } from "../model/customerPayment.js";
-import { httpError, isBlank, requiredText, optionalText, optionalLongText, money, dateOnly, oneOf, today, round2, userBrief } from "../../equipment/service/shared.js";
+import { planStagesOf, syncPlan } from "./invoicePlanService.js";
+import { STAGE_KEY, calendarDate, checkedExtras, daysBetween, extrasTotal } from "./invoiceRules.js";
+import { httpError, isBlank, requiredText, optionalText, optionalLongText, money, oneOf, today, round2, userBrief } from "../../equipment/service/shared.js";
 
 const { CustomerPayment, Opportunity, BusinessUnit, Project, User } = db;
 
@@ -24,7 +26,7 @@ const INCLUDE = [
     {
         model: Opportunity,
         as: "opportunity",
-        attributes: ["id", "number", "stage", "lifecycle", "businessUnitId", "customerLegalName", "customerTradingName", "customerEmail", "customerPhone", "salespersonId", "leadOwnerId", "estimatorId", "operationalCoordinatorId", "deliveryOwnerId"],
+        attributes: ["id", "number", "stage", "lifecycle", "businessUnitId", "customerLegalName", "customerTradingName", "acceptedValue", "customerEmail", "customerPhone", "salespersonId", "leadOwnerId", "estimatorId", "operationalCoordinatorId", "deliveryOwnerId"],
     },
     // timezone: a payment is due, overdue and received on the unit's calendar.
     { model: BusinessUnit, as: "businessUnit", attributes: ["id", "code", "name", "timezone"] },
@@ -80,6 +82,8 @@ export const presentPayment = (row) => {
     };
 };
 
+const MAX_AMOUNT = 100000000;
+
 const gstFigures = (amountEx, ratePct) => {
     const gst = round2(amountEx * (ratePct / 100));
     return { amountEx: round2(amountEx), gstRatePct: ratePct, gstAmount: gst, amountInc: round2(amountEx + gst) };
@@ -94,11 +98,16 @@ const amountsFrom = (payload, current = null) => {
         ratePct = round2(ratePct);
     }
     if (payload.amountInc !== undefined && payload.amountEx === undefined) {
-        const inc = money(payload.amountInc, "amountInc");
+        const inc = money(payload.amountInc, "amountInc", { min: 0.01 });
+        if (inc > MAX_AMOUNT) throw httpError(400, "The invoice amount is too large. Check the figure.");
         const ex = round2(inc / (1 + ratePct / 100));
         return { amountEx: ex, gstRatePct: ratePct, gstAmount: round2(inc - ex), amountInc: inc };
     }
-    if (payload.amountEx !== undefined) return gstFigures(money(payload.amountEx, "amountEx"), ratePct);
+    if (payload.amountEx !== undefined) {
+        const figures = gstFigures(money(payload.amountEx, "amountEx", { min: 0.01 }), ratePct);
+        if (figures.amountInc > MAX_AMOUNT) throw httpError(400, "The invoice amount is too large. Check the figure.");
+        return figures;
+    }
     if (current) return gstFigures(Number(current.amountEx), ratePct);
     throw httpError(400, "amountEx (ex GST) or amountInc (inc GST) is required");
 };
@@ -171,6 +180,78 @@ export const listPayments = async (query = {}, actor) => {
 
 export const getPayment = async (id, actor) => presentPayment(await refreshStatus(await loadPayment(id, actor)));
 
+// ---- Rules for raising and changing an invoice ------------------------------
+
+/** An invoice's stage (its milestone): blank, or the key of a stage. */
+const stageKey = (value) => {
+    const key = optionalText(value, "milestone", 40);
+    if (key && !STAGE_KEY.test(key)) throw httpError(400, "milestone must be a stage key: lowercase letters, numbers and dashes");
+    return key;
+};
+
+/** The due date: required, a real date, not already past (unless it is the one the invoice already had), not years away. */
+const dueDate = (value, unit, current = null) => {
+    const date = calendarDate(value, "dueAt", { allowNull: false }); // an invoice always has a due date: it is what makes it overdue
+    const now = today(unit);
+    if (date !== current && date < now) throw httpError(400, `The due date cannot be before today (${now})`);
+    if (daysBetween(now, date) > 365) throw httpError(400, "The due date is more than a year away. Check the year.");
+    return date;
+};
+
+/**
+ * Runs `work(job, transaction)` with the job's row locked, so two invoices raised at the same moment cannot
+ * both be checked against the same room left on the accepted value.
+ */
+const withJobLock = (opportunityId, work) =>
+    db.sequelize.transaction(async (transaction) => {
+        const job = await Opportunity.findByPk(opportunityId, { transaction, lock: transaction.LOCK.UPDATE });
+        if (!job) throw httpError(404, "Opportunity not found");
+        return work(job, transaction);
+    });
+
+/** Only a job with an accepted value, still alive, can be billed. */
+const assertBillable = (job) => {
+    if (job.lifecycle === "Lost") throw httpError(409, `${job.number} was lost, so it cannot be invoiced`);
+    if (!(Number(job.acceptedValue) > 0)) throw httpError(409, `${job.number} has no accepted value yet, so there is nothing to invoice`);
+};
+
+/** What an invoice is worth without its extras has to be above $0. */
+const assertBase = (amountInc, extras) => {
+    if (!(round2(amountInc - extras) > 0)) throw httpError(400, "The extras are as much as the whole invoice. The invoice itself must be more than $0");
+};
+
+/** The live invoices of the job, with this one at `amountInc` less `extras`, cannot come to more than the accepted value. */
+const assertWithinContract = async ({ job, amountInc, extras, exceptId = null, transaction }) => {
+    const contract = round2(Number(job.acceptedValue) || 0);
+    const where = { opportunityId: job.id, status: { [Op.ne]: "cancelled" } };
+    if (exceptId) where.id = { [Op.ne]: exceptId };
+    const others = await CustomerPayment.findAll({ where, attributes: ["id", "amountInc", "notes"], transaction });
+    const billed = round2(others.reduce((sum, p) => sum + Number(p.amountInc) - extrasTotal(p.notes), 0));
+    const base = round2(amountInc - extras);
+    if (round2(billed + base) > contract + 0.01)
+        throw httpError(409, `That would invoice ${fmt(round2(billed + base))} of the ${fmt(contract)} accepted value. Only ${fmt(Math.max(0, round2(contract - billed)))} is left to invoice.`);
+};
+
+/** A stage of the plan is invoiced once: a second live invoice for it is refused. */
+const assertStageFree = async ({ job, milestone, exceptId = null, transaction }) => {
+    if (!milestone) return;
+    const stage = (await planStagesOf(job)).find((s) => s.key === milestone);
+    if (!stage) return; // an invoice for something outside the plan
+    const where = { opportunityId: job.id, milestone, status: { [Op.ne]: "cancelled" } };
+    if (exceptId) where.id = { [Op.ne]: exceptId };
+    const taken = await CustomerPayment.findOne({ where, attributes: ["id", "invoiceNumber"], transaction });
+    if (taken) throw httpError(409, `${stage.label} has already been invoiced (${taken.invoiceNumber || `invoice ${taken.id}`}). Change that invoice, or cancel it first.`);
+};
+
+/** No two invoices of a business unit carry the same number. */
+const assertNumberFree = async ({ businessUnitId, invoiceNumber, exceptId = null, transaction }) => {
+    if (!invoiceNumber) return;
+    const where = { businessUnitId, invoiceNumber: { [Op.iLike]: invoiceNumber.replace(/[\\%_]/g, "\\$&") } };
+    if (exceptId) where.id = { [Op.ne]: exceptId };
+    const clash = await CustomerPayment.findOne({ where, attributes: ["id"], transaction });
+    if (clash) throw httpError(409, `Invoice number ${invoiceNumber} is already used. Pick another number.`);
+};
+
 // ---- Writes ---------------------------------------------------------------
 
 /** { opportunityId, description, amountEx | amountInc, gstRatePct?, milestone?, dueAt?, invoiceNumber?, projectId?, notes? } */
@@ -182,20 +263,30 @@ export const createPayment = async (payload = {}, actor, ctx) => {
         project = await Project.findByPk(parseId(payload.projectId, "projectId"));
         if (!project || project.opportunityId !== opportunity.id) throw httpError(400, "That project is not this job's");
     } else project = await Project.findOne({ where: { opportunityId: opportunity.id } });
-    const row = await CustomerPayment.create({
-        opportunityId: opportunity.id,
-        businessUnitId: opportunity.businessUnitId,
-        projectId: project?.id ?? null,
+    const unit = await BusinessUnit.findByPk(opportunity.businessUnitId, { attributes: ["id", "timezone"] });
+    // Everything that can be checked from what was sent comes first; then the job is locked for the figures.
+    const fields = {
         description: requiredText(payload.description, "description", 255),
-        milestone: optionalText(payload.milestone, "milestone", 40),
+        milestone: stageKey(payload.milestone),
         ...amountsFrom(payload),
-        dueAt: dateOnly(payload.dueAt, "dueAt"),
+        dueAt: dueDate(payload.dueAt, unit),
         invoiceNumber: optionalText(payload.invoiceNumber, "invoiceNumber", 60),
         notes: optionalLongText(payload.notes, "notes", 5000),
-        receipts: [],
-        createdById: actor?.id ?? null,
+    };
+    const extras = checkedExtras(fields.notes);
+    assertBase(fields.amountInc, extras);
+    const row = await withJobLock(opportunity.id, async (job, transaction) => {
+        assertBillable(job);
+        await assertWithinContract({ job, amountInc: fields.amountInc, extras, transaction });
+        await assertStageFree({ job, milestone: fields.milestone, transaction });
+        await assertNumberFree({ businessUnitId: job.businessUnitId, invoiceNumber: fields.invoiceNumber, transaction });
+        return CustomerPayment.create(
+            { opportunityId: job.id, businessUnitId: job.businessUnitId, projectId: project?.id ?? null, ...fields, receipts: [], createdById: actor?.id ?? null },
+            { transaction }
+        );
     });
     await refreshStatus(row);
+    await syncPlan(opportunity.id, actor); // the stages still to be invoiced take what is left
     await recordSystemEvent(opportunity, `Customer payment recorded as owed: ${row.description} ${fmt(row.amountInc)} inc GST${row.dueAt ? `, due ${row.dueAt}` : ""}.`, actor);
     await recordActivity({
         actor, ctx, businessUnitId: row.businessUnitId, entityType: "customer_payment", entityId: row.id,
@@ -210,11 +301,12 @@ export const updatePayment = async (id, payload = {}, actor, ctx) => {
     const before = { ...row.get({ plain: true }) }; // a copy: without includes Sequelize hands back the live dataValues
     const updates = {};
     if (payload.description !== undefined) updates.description = requiredText(payload.description, "description", 255);
-    if (payload.milestone !== undefined) updates.milestone = optionalText(payload.milestone, "milestone", 40);
+    if (payload.milestone !== undefined) updates.milestone = stageKey(payload.milestone);
     if (payload.amountEx !== undefined || payload.amountInc !== undefined || payload.gstRatePct !== undefined) Object.assign(updates, amountsFrom(payload, row));
-    if (payload.dueAt !== undefined) updates.dueAt = dateOnly(payload.dueAt, "dueAt");
+    if (payload.dueAt !== undefined) updates.dueAt = dueDate(payload.dueAt, row.businessUnit, row.dueAt);
     if (payload.invoiceNumber !== undefined) updates.invoiceNumber = optionalText(payload.invoiceNumber, "invoiceNumber", 60);
     if (payload.notes !== undefined) updates.notes = optionalLongText(payload.notes, "notes", 5000);
+    const newExtras = updates.notes !== undefined ? checkedExtras(updates.notes) : null; // refuses a malformed extras line
     if (payload.status !== undefined) {
         const status = oneOf(payload.status, ["cancelled", "unpaid"], "status");
         if (status === "cancelled" && receivedOf(row) > 0) throw httpError(409, "Money has been received against this payment — it cannot be cancelled");
@@ -225,8 +317,25 @@ export const updatePayment = async (id, payload = {}, actor, ctx) => {
     if (updates.amountInc !== undefined && updates.amountInc < receivedOf(row)) throw httpError(400, `${fmt(receivedOf(row))} has already been received — the amount cannot be less than that`);
     // An acceptance is of an amount: a changed invoice has to be accepted again.
     if (updates.amountInc !== undefined && updates.amountInc !== Number(row.amountInc)) updates.acceptance = null;
-    await row.update(updates);
+
+    // The checks that depend on the job's other invoices, with the job locked.
+    const reinstating = row.status === "cancelled" && updates.status === "unpaid";
+    const stays = updates.status !== "cancelled" && (row.status !== "cancelled" || reinstating); // an invoice that is, or will be, live
+    const amountInc = updates.amountInc ?? Number(row.amountInc);
+    const extras = newExtras ?? extrasTotal(row.notes);
+    const growing = round2(amountInc - extras) > round2(Number(row.amountInc) - extrasTotal(row.notes)) + 0.005;
+    const restaged = updates.milestone !== undefined && updates.milestone !== (row.milestone ?? null);
+    const renumbered = Boolean(updates.invoiceNumber) && updates.invoiceNumber.toLowerCase() !== String(row.invoiceNumber ?? "").toLowerCase();
+    if (stays && (updates.amountInc !== undefined || updates.notes !== undefined || reinstating)) assertBase(amountInc, extras);
+    await withJobLock(row.opportunityId, async (job, transaction) => {
+        if (reinstating) assertBillable(job);
+        if (stays && (reinstating || growing)) await assertWithinContract({ job, amountInc, extras, exceptId: row.id, transaction });
+        if (stays && (reinstating || restaged)) await assertStageFree({ job, milestone: updates.milestone !== undefined ? updates.milestone : row.milestone, exceptId: row.id, transaction });
+        if (renumbered) await assertNumberFree({ businessUnitId: row.businessUnitId, invoiceNumber: updates.invoiceNumber, exceptId: row.id, transaction });
+        await row.update(updates, { transaction });
+    });
     await refreshStatus(row);
+    if (["amountInc", "status", "milestone", "notes"].some((key) => updates[key] !== undefined)) await syncPlan(row.opportunityId, actor); // a changed, re-staged or cancelled invoice moves the balance
     const changes = diff(before, row.get({ plain: true }), [...Object.keys(updates).filter((key) => key !== "acceptance"), "status"]);
     if (changes)
         await recordActivity({
@@ -243,6 +352,9 @@ export const updatePayment = async (id, payload = {}, actor, ctx) => {
 export const addReceipt = async (id, payload = {}, actor, ctx, { submissionId = null } = {}) => {
     const row = await loadPayment(id, actor);
     const amount = money(payload.amount, "amount", { min: 0.01 });
+    const now = today(row.businessUnit);
+    const receivedAt = calendarDate(payload.receivedAt, "receivedAt") ?? now;
+    if (receivedAt > now) throw httpError(400, "The date received cannot be in the future");
     let receipt;
     let balance;
     // Locked, so two approvals at once cannot record the same money twice.
@@ -255,7 +367,7 @@ export const addReceipt = async (id, payload = {}, actor, ctx, { submissionId = 
         receipt = {
             id: crypto.randomUUID(),
             amount,
-            receivedAt: dateOnly(payload.receivedAt, "receivedAt") ?? today(row.businessUnit),
+            receivedAt,
             method: isBlank(payload.method) ? null : oneOf(payload.method, RECEIPT_METHODS, "method"),
             reference: optionalText(payload.reference, "reference", 120),
             note: optionalText(payload.note, "note", 500),
@@ -308,6 +420,7 @@ export const deletePayment = async (id, actor, ctx) => {
     const row = await loadPayment(id, actor);
     if (receivedOf(row) > 0) throw httpError(409, "Money has been received against this payment — cancel it instead of deleting it");
     await row.destroy();
+    await syncPlan(row.opportunityId, actor);
     await recordActivity({ actor, ctx, businessUnitId: row.businessUnitId, entityType: "customer_payment", entityId: row.id, entityLabel: labelOf(row), action: "deleted" });
 };
 

@@ -22,6 +22,7 @@ import defineQuoteVersion from "../modules/opportunity/model/quoteVersion.js";
 import defineDnspNetwork from "../modules/dnsp/model/dnspNetwork.js";
 import defineCrew from "../modules/crew/model/crew.js";
 import defineCrewDay from "../modules/crew/model/crewDay.js";
+import defineCrewBooking from "../modules/crew/model/crewBooking.js";
 import defineConstructionJob from "../modules/construction/model/constructionJob.js";
 import defineEstimate from "../modules/opportunity/model/estimate.js";
 import defineEstimateOption from "../modules/opportunity/model/estimateOption.js";
@@ -56,6 +57,7 @@ import defineQuoteApproval from "../modules/opportunity/model/quoteApproval.js";
 import defineLoanRequest from "../modules/finance/model/loanRequest.js";
 import defineLoanRequestMessage from "../modules/finance/model/loanRequestMessage.js";
 import defineCustomerPayment from "../modules/finance/model/customerPayment.js";
+import defineInvoicePlan from "../modules/finance/model/invoicePlan.js";
 import defineProject from "../modules/delivery/model/project.js";
 import defineJobSchedule from "../modules/delivery/model/jobSchedule.js";
 import defineInstallation from "../modules/delivery/model/installation.js";
@@ -93,6 +95,7 @@ db.QuoteVersion = defineQuoteVersion(sequelize, DataTypes);
 db.DnspNetwork = defineDnspNetwork(sequelize, DataTypes);
 db.Crew = defineCrew(sequelize, DataTypes);
 db.CrewDay = defineCrewDay(sequelize, DataTypes);
+db.CrewBooking = defineCrewBooking(sequelize, DataTypes);
 db.ConstructionJob = defineConstructionJob(sequelize, DataTypes);
 
 // Lead ingestion (ad platforms & ServiceM8)
@@ -145,6 +148,7 @@ db.QuoteApproval = defineQuoteApproval(sequelize, DataTypes);
 db.LoanRequest = defineLoanRequest(sequelize, DataTypes);
 db.LoanRequestMessage = defineLoanRequestMessage(sequelize, DataTypes);
 db.CustomerPayment = defineCustomerPayment(sequelize, DataTypes);
+db.InvoicePlan = defineInvoicePlan(sequelize, DataTypes);
 
 // Delivery: projects, job scheduling, installations (modules/delivery)
 db.Project = defineProject(sequelize, DataTypes);
@@ -191,6 +195,7 @@ export const {
     DnspNetwork,
     Crew,
     CrewDay,
+    CrewBooking,
     ConstructionJob,
     IntegrationConnection,
     InboundLead,
@@ -225,6 +230,7 @@ export const {
     LoanRequest,
     LoanRequestMessage,
     CustomerPayment,
+    InvoicePlan,
     Project,
     JobSchedule,
     Installation,
