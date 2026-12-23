@@ -63,9 +63,22 @@ const checkedStages = (stages) => {
 };
 
 /**
+ * `amount` percent shared equally between `stages` -> Map(stage key -> percent). The cents that do not divide
+ * go to the last stage: 30% over two stages is 15% and 15%, 10% over three is 3.33%, 3.33% and 3.34%.
+ */
+export const shareEqually = (stages, amount) => {
+    const shares = new Map();
+    if (!stages.length) return shares;
+    const each = Math.floor((amount / stages.length) * 100) / 100;
+    stages.forEach((stage, index) => shares.set(stage.key, index === stages.length - 1 ? round2(amount - each * (stages.length - 1)) : each));
+    return shares;
+};
+
+/**
  * The plan balanced against the invoices raised so far. Pure.
  *   stages: [{ key, label, percent }]   payments: [{ id, milestone, status, amountInc, notes }]
- *   keepKey: a stage the person has just set by hand - it keeps its share, the last other open stage takes the difference.
+ *   keepKey: a stage the person has just set by hand - it keeps its share (the open stages before it keep theirs), and the
+ *   open stages after it share what is left equally; when it is the last open stage, the one before it takes the difference.
  * → { stages, raisedPercent, remainingPercent }
  */
 export const balanceStages = (stages, payments, contract, keepKey = null) => {
@@ -89,16 +102,33 @@ export const balanceStages = (stages, payments, contract, keepKey = null) => {
     const raisedPercent = round2([...raised.values()].reduce((sum, v) => sum + v, 0) + strays);
 
     const open = stages.filter((stage) => !raised.has(stage.key));
-    const balancer = [...open].reverse().find((stage) => stage.key !== keepKey) ?? null;
     let left = Math.max(0, round2(100 - raisedPercent));
     const percents = new Map();
-    for (const stage of open) {
-        if (stage === balancer) continue;
-        const take = Math.min(stage.percent, left); // an open stage never takes more than is left to bill
-        percents.set(stage.key, take);
-        left = round2(left - take);
+    const take = (stage, want) => {
+        const got = Math.min(want, left); // an open stage never takes more than is left to bill
+        percents.set(stage.key, got);
+        left = round2(left - got);
+    };
+
+    const typedAt = keepKey ? open.findIndex((stage) => stage.key === keepKey) : -1;
+    let balancer = null;
+    if (typedAt >= 0 && typedAt < open.length - 1) {
+        // A share was typed with stages still to come after it: the ones before it keep theirs, the typed one
+        // keeps what was typed, and the stages after it share what is left equally (70% first -> 15% and 15%).
+        open.slice(0, typedAt + 1).forEach((stage) => take(stage, stage.percent));
+        shareEqually(open.slice(typedAt + 1), left).forEach((got, key) => percents.set(key, got));
+        left = 0;
+    } else if (!keepKey && open.length && round2(open.reduce((sum, stage) => sum + stage.percent, 0)) > left + 0.005) {
+        // Nothing was typed, but the open stages ask for more than is left (an invoice was raised for a different
+        // share than planned): they share what is left equally instead of the last one going without.
+        shareEqually(open, left).forEach((got, key) => percents.set(key, got));
+        left = 0;
+    } else {
+        // The last open stage takes up the difference (the typed one, if it is the last, keeps what was typed).
+        balancer = [...open].reverse().find((stage) => stage.key !== keepKey) ?? null;
+        for (const stage of open) if (stage !== balancer) take(stage, stage.percent);
+        if (balancer) percents.set(balancer.key, left);
     }
-    if (balancer) percents.set(balancer.key, left);
 
     return {
         stages: stages.map((stage) => ({ key: stage.key, label: stage.label, percent: raised.has(stage.key) ? raised.get(stage.key) : (percents.get(stage.key) ?? stage.percent) })),
@@ -114,7 +144,7 @@ export const balanceStages = (stages, payments, contract, keepKey = null) => {
  *   submitted: the stages as sent   balanced: the result of balanceStages   keepKey: the stage whose share was just typed
  */
 export const planProblem = (submitted, balanced, keepKey = null) => {
-    const { stages, remainingPercent, openKeys, balancerKey } = balanced;
+    const { stages, openKeys } = balanced;
     if (!openKeys.length) return null; // everything is invoiced already: nothing is left to plan
     const nameOf = (key) => stages.find((s) => s.key === key)?.label ?? key;
     const shareOf = (list, key) => list.find((s) => s.key === key)?.percent;
@@ -123,7 +153,7 @@ export const planProblem = (submitted, balanced, keepKey = null) => {
         const kept = shareOf(stages, keepKey);
         if (typed !== undefined && kept !== undefined && Math.abs(typed - kept) > 0.005) return `Only ${kept}% is left to invoice for ${nameOf(keepKey)}. Lower another stage's share first.`;
     }
-    if (balancerKey && remainingPercent > 0 && !(shareOf(stages, balancerKey) > 0)) return `Nothing would be left for ${nameOf(balancerKey)}. Lower another stage's share.`;
+    // A later stage left at 0% is fine (100% billed first): it is shown as having nothing to bill.
     const total = round2(stages.reduce((sum, s) => sum + s.percent, 0));
     if (Math.abs(total - 100) > 0.02) return `The stages add up to ${total}%. They must add up to 100% of the accepted value.`;
     return null;

@@ -15,7 +15,7 @@ import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService
 import { assignedUserIds, customerLabel } from "../../opportunity/service/opportunityPeople.js";
 import { PAYMENT_STATUSES, RECEIPT_METHODS } from "../model/customerPayment.js";
 import { planStagesOf, syncPlan } from "./invoicePlanService.js";
-import { STAGE_KEY, calendarDate, checkedExtras, daysBetween, extrasTotal } from "./invoiceRules.js";
+import { STAGE_KEY, calendarDate, checkedExtras, daysBetween, extraLinesOf, extrasTotal } from "./invoiceRules.js";
 import { httpError, isBlank, requiredText, optionalText, optionalLongText, money, oneOf, today, round2, userBrief } from "../../equipment/service/shared.js";
 import { contractIncGstOf } from "../contract.js";
 
@@ -216,9 +216,14 @@ const assertBillable = (job) => {
     if (!(Number(job.acceptedValue) > 0)) throw httpError(409, `${job.number} has no accepted value yet, so there is nothing to invoice`);
 };
 
-/** What an invoice is worth without its extras has to be above $0. */
+/**
+ * An invoice is worth more than $0 in all (amountsFrom checks that). Without its extras it may be $0 only when it
+ * has extras: the final invoice of a job billed in full up front carries just the variations.
+ */
 const assertBase = (amountInc, extras) => {
-    if (!(round2(amountInc - extras) > 0)) throw httpError(400, "The extras are as much as the whole invoice. The invoice itself must be more than $0");
+    const base = round2(amountInc - extras);
+    if (base < 0) throw httpError(400, "The extras are more than the whole invoice");
+    if (base === 0 && !(extras > 0)) throw httpError(400, "The invoice itself must be more than $0");
 };
 
 /** The live invoices of the job, with this one at `amountInc` less `extras`, cannot come to more than the accepted value. */
@@ -288,10 +293,14 @@ export const createPayment = async (payload = {}, actor, ctx) => {
     });
     await refreshStatus(row);
     await syncPlan(opportunity.id, actor); // the stages still to be invoiced take what is left
-    await recordSystemEvent(opportunity, `Customer payment recorded as owed: ${row.description} ${fmt(row.amountInc)} inc GST${row.dueAt ? `, due ${row.dueAt}` : ""}.`, actor);
+    // What was billed as extras is itemised in the job's history and the activity log, not only inside the invoice's notes.
+    const billedExtras = extraLinesOf(row.notes);
+    const extrasText = billedExtras.length ? ` Includes extras: ${billedExtras.map((e) => `${e.description} ${fmt(e.amount)}`).join(", ")}.` : "";
+    await recordSystemEvent(opportunity, `Customer payment recorded as owed: ${row.description} ${fmt(row.amountInc)} inc GST${row.dueAt ? `, due ${row.dueAt}` : ""}.${extrasText}`, actor);
     await recordActivity({
         actor, ctx, businessUnitId: row.businessUnitId, entityType: "customer_payment", entityId: row.id,
-        entityLabel: `${opportunity.number} ${row.description}`, action: "created", meta: { amountInc: round2(row.amountInc), dueAt: row.dueAt },
+        entityLabel: `${opportunity.number} ${row.description}`, action: "created",
+        meta: { amountInc: round2(row.amountInc), dueAt: row.dueAt, ...(billedExtras.length ? { extras: billedExtras } : {}) },
     });
     return getPayment(row.id, actor);
 };
@@ -338,6 +347,16 @@ export const updatePayment = async (id, payload = {}, actor, ctx) => {
     await refreshStatus(row);
     if (["amountInc", "status", "milestone", "notes"].some((key) => updates[key] !== undefined)) await syncPlan(row.opportunityId, actor); // a changed, re-staged or cancelled invoice moves the balance
     const changes = diff(before, row.get({ plain: true }), [...Object.keys(updates).filter((key) => key !== "acceptance"), "status"]);
+    // Extras added to, changed on or taken off an invoice are written into the job's history as well.
+    if (updates.notes !== undefined) {
+        const was = extraLinesOf(before.notes);
+        const now = extraLinesOf(row.notes);
+        if (JSON.stringify(was) !== JSON.stringify(now)) {
+            const opportunity = row.opportunity ?? (await Opportunity.findByPk(row.opportunityId));
+            const list = (lines) => (lines.length ? lines.map((e) => `${e.description} ${fmt(e.amount)}`).join(", ") : "none");
+            await recordSystemEvent(opportunity, `Extras on ${row.description} changed: ${list(now)} (was ${list(was)}).`, actor);
+        }
+    }
     if (changes)
         await recordActivity({
             actor, ctx, businessUnitId: row.businessUnitId, entityType: "customer_payment", entityId: row.id, entityLabel: labelOf(row),

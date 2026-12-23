@@ -19,6 +19,14 @@ export const extrasTotal = (notes) =>
             .reduce((sum, m) => sum + Number(m[1]), 0)
     );
 
+/** The extras on these notes, line by line: [{ amount, description }]. */
+export const extraLinesOf = (notes) =>
+    String(notes || "")
+        .split("\n")
+        .map((line) => line.match(EXTRA_LINE))
+        .filter(Boolean)
+        .map((m) => ({ amount: round2(Number(m[1])), description: m[2].trim() }));
+
 /**
  * The same, but strict: a line starting with "+" must be a well-formed extra with an amount above 0, or the
  * notes are refused rather than the extra being quietly left out of the invoice's figures.
