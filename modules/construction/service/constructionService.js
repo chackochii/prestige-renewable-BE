@@ -102,13 +102,30 @@ const bookingsOf = async (opportunityId, { transaction = null } = {}) => {
 };
 
 /**
+ * The crews picked for the job in step 1, Crew availability (a job can have several; a record from before that
+ * holds one internal and one external id): [crew id]. Empty when none is picked yet, or only an outside team that
+ * is not on the crew list was named.
+ */
+export const crewIdsOf = (record) => {
+    const t = record?.tasks?.crew_availability;
+    const ids = Array.isArray(t?.crewIds) ? t.crewIds : [t?.crewId, t?.externalCrewId];
+    return [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+};
+
+/**
  * For each slot { date, time? } → the active crews of the unit that can be booked then: the crew marked
  * itself free on that day (all day, or the half the slot needs) and no other job has taken that time.
  * A slot with no time (a day) counts a crew with any free half. Time held by `ownJob` counts as free.
  * Each crew says how much of the day is open: free = "full" | "first" | "second".
+ * `crewIds` narrows it to the crews picked for the job: a crew that is free all day elsewhere in the unit
+ * does not make a half-day the job's own crew cannot do look bookable. Without it every active crew counts.
  */
-export const freeCrewsFor = async (businessUnitId, slots, { ownJob = null, transaction = null } = {}) => {
-    const crews = await Crew.findAll({ where: { businessUnitId, isActive: true }, order: [["type", "DESC"], ["name", "ASC"]], transaction });
+export const freeCrewsFor = async (businessUnitId, slots, { ownJob = null, crewIds = null, transaction = null } = {}) => {
+    const crews = await Crew.findAll({
+        where: { businessUnitId, isActive: true, ...(crewIds?.length ? { id: { [Op.in]: crewIds } } : {}) },
+        order: [["type", "DESC"], ["name", "ASC"]],
+        transaction,
+    });
     const dates = [...new Set(slots.map((s) => s.date))];
     const ids = crews.map((c) => c.id);
     const where = { crewId: { [Op.in]: ids }, day: { [Op.in]: dates } };
@@ -170,7 +187,7 @@ export const withoutSalt = (record) => {
 export const present = async (row, opportunity) => {
     const record = { ...EMPTY_RECORD, ...(row?.record ?? {}) };
     const slots = record.tasks?.customer_slots?.slots ?? [];
-    const free = slots.length ? await freeCrewsFor(opportunity.businessUnitId, slots, { ownJob: opportunity.id }) : [];
+    const free = slots.length ? await freeCrewsFor(opportunity.businessUnitId, slots, { ownJob: opportunity.id, crewIds: crewIdsOf(record) }) : [];
     return {
         opportunityId: opportunity.id,
         record: { ...withoutSalt(record), crew: await bookingsOf(opportunity.id) },

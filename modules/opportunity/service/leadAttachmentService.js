@@ -25,7 +25,7 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
 // never stored — a browser would render it, so it must come from the server.
 export const MIME_BY_EXTENSION = {
     jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp",
-    heic: "image/heic", bmp: "image/bmp",
+    heic: "image/heic", heif: "image/heif", bmp: "image/bmp", tif: "image/tiff", tiff: "image/tiff",
     pdf: "application/pdf",
     doc: "application/msword",
     docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -38,6 +38,19 @@ export const MIME_BY_EXTENSION = {
     msg: "application/vnd.ms-outlook", eml: "message/rfc822",
 };
 const ALLOWED_EXTENSIONS = new Set(Object.keys(MIME_BY_EXTENSION));
+
+// A file saved or shared from a phone sometimes arrives with no extension at
+// all ("CCEW 1234"), though the browser knows what it is. Those few declared
+// types are trusted only to pick a name's extension — what is stored and served
+// still comes from the extension, never from the declared type.
+const EXTENSION_BY_DECLARED_TYPE = {
+    "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/heic": "heic", "image/heif": "heif", "image/webp": "webp",
+};
+export const withExtension = (file) => {
+    if (ALLOWED_EXTENSIONS.has(extensionOf(file.originalname))) return file;
+    const ext = !extensionOf(file.originalname) ? EXTENSION_BY_DECLARED_TYPE[String(file.mimetype || "").toLowerCase()] : null;
+    return ext ? Object.assign(file, { originalname: `${String(file.originalname || "file").trim() || "file"}.${ext}` }) : file;
+};
 
 /** Types the browser may render inline; everything else is sent as a download. */
 export const INLINE_MIME = /^(image\/|application\/pdf$)/;
@@ -217,9 +230,10 @@ export const listAttachments = async (id, actor) => {
 // its address in the Space. Returns the rows (with uploader) in the order given.
 const storeFiles = async (opportunity, files, { type, stage, label, category = null }, actor) => {
     if (!files.length) throw httpError(400, "Attach at least one file");
+    files.forEach(withExtension);
     for (const file of files) {
         if (!ALLOWED_EXTENSIONS.has(extensionOf(file.originalname)))
-            throw httpError(400, `${file.originalname}: file type not allowed`);
+            throw httpError(400, `${file.originalname}: file type not allowed. Use a PDF, a photo (JPG, PNG, HEIC) or an Office document`);
     }
 
     const created = [];

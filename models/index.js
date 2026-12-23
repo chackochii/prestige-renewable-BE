@@ -1,6 +1,7 @@
 // Central model registry — imports every module's model and wires associations.
 import { DataTypes } from "sequelize";
 import { sequelize } from "../config/db.js";
+import { installAuthCacheHooks } from "../utils/authCache.js";
 
 import defineBusinessUnit from "../modules/businessUnit/model/businessUnit.js";
 import defineRole from "../modules/role/model/role.js";
@@ -173,6 +174,10 @@ db.StockRequest = defineStockRequest(sequelize, DataTypes);
 Object.values(db)
     .filter((model) => typeof model?.associate === "function")
     .forEach((model) => model.associate(db));
+
+// Signed-in users are cached briefly (middleware/tokenValidator); saving the
+// data behind a cached user clears it.
+installAuthCacheHooks(db);
 
 export const {
     BusinessUnit,

@@ -17,6 +17,7 @@ import { canAccessUnit } from "../../../utils/unitScope.js";
 import { oneLine } from "../../../utils/text.js";
 import { httpError, isBlank, round2 } from "../../equipment/service/shared.js";
 import { STAGE_KEY as KEY, extrasTotal } from "./invoiceRules.js";
+import { contractIncGstOf } from "../contract.js";
 
 const { InvoicePlan, CustomerPayment, Opportunity, BusinessUnit } = db;
 
@@ -131,7 +132,7 @@ export const planProblem = (submitted, balanced, keepKey = null) => {
 // ---- Loading ----------------------------------------------------------------------------
 
 const loadJob = async (id, actor) => {
-    const opportunity = await Opportunity.findByPk(parseId(id, "opportunityId"), { attributes: ["id", "number", "businessUnitId", "acceptedValue"] });
+    const opportunity = await Opportunity.findByPk(parseId(id, "opportunityId"), { attributes: ["id", "number", "businessUnitId", "acceptedValue", "acceptedValueIncGst"] });
     if (!opportunity || !canAccessUnit(actor, opportunity.businessUnitId)) throw httpError(404, "Opportunity not found");
     return opportunity;
 };
@@ -147,7 +148,7 @@ const situation = async (opportunity) => {
 
 const present = (opportunity, saved, balanced) => ({
     opportunityId: opportunity.id,
-    contract: Number(opportunity.acceptedValue) || 0,
+    contract: contractIncGstOf(opportunity),
     saved,
     stages: balanced.stages,
     raisedPercent: balanced.raisedPercent,
@@ -163,7 +164,7 @@ export const planStagesOf = async (opportunity) => (await situation(opportunity)
 export const getPlan = async (id, actor) => {
     const opportunity = await loadJob(id, actor);
     const { stored, stages, payments } = await situation(opportunity);
-    return present(opportunity, Boolean(stored), balanceStages(stages, payments, Number(opportunity.acceptedValue) || 0));
+    return present(opportunity, Boolean(stored), balanceStages(stages, payments, contractIncGstOf(opportunity)));
 };
 
 /**
@@ -184,7 +185,7 @@ export const savePlan = async (id, payload = {}, actor) => {
         if (payments.some((p) => p.status !== "cancelled" && p.milestone === stage.key)) throw httpError(409, `${stage.label} has already been invoiced, so it cannot be removed. Cancel its invoice first.`);
     }
 
-    const balanced = balanceStages(stages, payments, Number(opportunity.acceptedValue) || 0, keepKey);
+    const balanced = balanceStages(stages, payments, contractIncGstOf(opportunity), keepKey);
     const problem = planProblem(stages, balanced, keepKey);
     if (problem) throw httpError(400, problem);
     await InvoicePlan.upsert({ opportunityId: opportunity.id, stages: balanced.stages, updatedById: actor?.id ?? null });
@@ -197,10 +198,10 @@ export const savePlan = async (id, payload = {}, actor) => {
  */
 export const syncPlan = async (opportunityId, actor = null) => {
     try {
-        const opportunity = await Opportunity.findByPk(opportunityId, { attributes: ["id", "number", "businessUnitId", "acceptedValue"] });
+        const opportunity = await Opportunity.findByPk(opportunityId, { attributes: ["id", "number", "businessUnitId", "acceptedValue", "acceptedValueIncGst"] });
         if (!opportunity) return null;
         const { stages, payments } = await situation(opportunity);
-        const balanced = balanceStages(stages, payments, Number(opportunity.acceptedValue) || 0);
+        const balanced = balanceStages(stages, payments, contractIncGstOf(opportunity));
         await InvoicePlan.upsert({ opportunityId: opportunity.id, stages: balanced.stages, updatedById: actor?.id ?? null });
         return balanced;
     } catch (err) {

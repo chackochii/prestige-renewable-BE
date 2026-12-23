@@ -68,6 +68,8 @@ const MODULES = [
     ["dashboards", "Dashboards & Reporting"],
     // Products, stock, warehouses, write-offs and purchase orders (migration 20261219000001).
     ["inventory", "Inventory"],
+    // The priced labour and service list the quote offers (migrations 20261227000001, 20261228000001).
+    ["labour", "Labour & Service"],
 ];
 const ACTIONS = [
     ["create", "Create"],
@@ -120,6 +122,7 @@ const of = (prefix, ...actions) => actions.map((action) => `${prefix}.${action}`
 const GRANTS = {
     ADM: ALL,
     BO: [
+        ...of("labour", "create", "read", "update", "delete"),
         ...of("leads", "create", "read", "approve", "delete"),
         ...of("estimation", "read", "approve"),
         ...of("approvals", "approve"),
@@ -175,6 +178,7 @@ const GRANTS = {
         "quotes.approve",
     ],
     DEST: [
+        ...of("labour", "create", "read", "update"),
         ...of("leads", "read"),
         ...of("estimation", "create", "read", "update"),
         ...of("approvals", "create", "read", "update"),
@@ -184,6 +188,7 @@ const GRANTS = {
     ],
     BOM: [
         ...of("inventory", "create", "read", "update", "delete", "approve"),
+        ...of("labour", "create", "read", "update", "delete"),
         ...of("leads", "read"),
         ...of("estimation", "read"),
         ...of("approvals", "create", "read", "update"),

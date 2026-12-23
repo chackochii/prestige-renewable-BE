@@ -13,6 +13,7 @@
   },
   "scripts": {
     "start": "node server.js",
+    "test": "node --test \"tests/**/*.test.js\"",
     "dev": "nodemon server.js",
     "sequelize": "node -r dotenv/config node_modules/sequelize-cli/lib/sequelize",
     "update": "npm install && npm run db:migrate && npm run sequelize -- db:migrate:status",
@@ -38,7 +39,7 @@
     "compression": "^1.8.2",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
-    "exceljs": "^3.4.0",
+    "exceljs": "^4.4.0",
     "express": "^5.2.1",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
@@ -53,5 +54,8 @@
   "devDependencies": {
     "nodemon": "^3.1.11",
     "sequelize-cli": "^6.6.5"
+  },
+  "overrides": {
+    "unzipper": "^0.12.5"
   }
 }

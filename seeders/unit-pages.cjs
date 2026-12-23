@@ -24,6 +24,7 @@ const PAGES = [
     ["approvals", "Approvals", "/approvals", 30, "page.approvals.view"],
     ["procurement", "Product Allocation", "/procurement", 40, "page.procurement.view"],
     ["inventory", "Inventory", "/inventory", 42, "page.inventory.view"],
+    ["labour", "Labour & Service", "/labour", 44, "page.labour.view"],
     ["purchasing", "Procurement", "/purchasing", 43, "page.purchasing.view"],
     ["construction", "Construction", "/construction", 45, "page.construction.view"],
     ["quotes", "Quotes", "/quotes", 50, "page.quotes.view"],
@@ -49,6 +50,8 @@ const GRANTS = {
     "page.procurement.view": ["BO", "SMM", "SREP", "SSREP", "DEST", "BOM", "OPC", "SITEOM", "CREW", "PROC", "FIN"],
     // Stock and orders: the Business Operations Manager (and ADM, which bypasses) - migration 20261221000001.
     "page.inventory.view": ["BOM"],
+    // The priced labour and service list (migrations 20261227000001, 20261228000001).
+    "page.labour.view": ["BO", "BOM", "DEST"],
     // Purchase orders: To order and Purchase orders (migration 20261222000001).
     "page.purchasing.view": ["BOM"],
     "page.construction.view": ["BO", "SMM", "SREP", "SSREP", "DEST", "BOM", "OPC", "SITEOM", "CREW", "PROC", "QSM", "OMM"],

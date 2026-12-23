@@ -21,10 +21,11 @@ import { completeOpenRequote, presentRequote, REQUOTE_INCLUDE } from "./requoteS
 import { advancePermissionFor, isStageNumber, LAST_STAGE, readableStages, RETIRED_STAGES, STAGE_LABELS, viewPermissionFor } from "./stageAccess.js";
 import { pagingOf } from "../../../utils/pagination.js";
 import { unitYear2 } from "../../../utils/unitTime.js";
+import logger from "../../../utils/logger.js";
 import { assertMayChangeSalesperson, duplicateMode, findDuplicateLeads, recordAssignment } from "./leadAssignmentService.js";
 import { diff, recordActivity } from "../../activity/service/activityService.js";
 
-const { Opportunity, BusinessUnit, Referrer, User, Document, Campaign, sequelize } = db;
+const { Opportunity, BusinessUnit, Referrer, User, Document, Campaign, Project, sequelize } = db;
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -256,6 +257,25 @@ const nextNumber = async (unit, transaction) => {
 };
 
 /**
+ * The job number of each signed job: its project code (SYD-PRJ-26-0002), opened
+ * the moment the customer accepts the proposal. A lead has none yet, so it is
+ * simply absent from the map. The lead number (SYD-26-0003) stays on the record.
+ */
+export const jobNumbersFor = async (opportunityIds) => {
+    const ids = [...new Set(opportunityIds)].filter(Number.isInteger);
+    if (!ids.length) return new Map();
+    const rows = await Project.findAll({ where: { opportunityId: { [Op.in]: ids } }, attributes: ["opportunityId", "code"], raw: true });
+    return new Map(rows.map((r) => [r.opportunityId, r.code]));
+};
+
+/** The board search also finds a job by its job number (a project code), not only its lead number. */
+const jobNumberSearch = (search) => {
+    if (!search || !String(search).trim()) return null;
+    const term = `%${String(search).trim().replace(/[\\%_]/g, "\\$&")}%`;
+    return sequelize.literal(`EXISTS (SELECT 1 FROM projects pj WHERE pj.opportunity_id = "Opportunity"."id" AND pj.code ILIKE ${sequelize.escape(term)})`);
+};
+
+/**
  * The condition behind the search box — job number, customer or suburb — or
  * null for a blank search. Shared with the proposals board, which lists
  * opportunities of its own.
@@ -355,7 +375,8 @@ const totalsFor = async (where) => {
  * The opportunities of one business unit, a page at a time, newest first
  * (most recently created at the top, so a new lead is always on page 1).
  * Filters, all optional: stage, minStage / maxStage (inclusive — the Lead
- * Board is 1–5, the Jobs Board 6 on), lifecycle, qualification, ownerId,
+ * Board is 1–3, up to the proposal; the Jobs Board is 5 on, every job the
+ * customer has accepted), lifecycle, qualification, ownerId,
  * authorId (who captured it), status (the pipeline card's), hasBill (1 = an
  * electricity bill is uploaded, 0 = none), hasQuote (1 = a quote has been
  * started, 0 = none), referred (1 = brought in by a registered referrer), search.
@@ -400,7 +421,7 @@ export const listOpportunities = async (query = {}, actor = null) => {
     if (hasQuote !== undefined && hasQuote !== null && hasQuote !== "") conditions.push(quoteCondition(hasQuote));
     if (referred === "1") conditions.push({ referrerId: { [Op.ne]: null } });
     const matching = searchCondition(search);
-    if (matching) conditions.push(matching);
+    if (matching) conditions.push({ [Op.or]: [matching, jobNumberSearch(search)] });
     // The board's owner filter: whoever is carrying the record, which is the
     // salesperson once one is assigned and the capturer before that.
     if (ownerId) {
@@ -423,6 +444,9 @@ export const listOpportunities = async (query = {}, actor = null) => {
         }),
         query.totals === "1" || query.totals === "true" || query.totals === true ? totalsFor(where) : null,
     ]);
+    // Each signed job carries its job number so the boards can show it.
+    const jobNumbers = await jobNumbersFor(rows.map((r) => r.id));
+    rows.forEach((r) => r.setDataValue("jobNumber", jobNumbers.get(r.id) ?? null));
     return { rows, total: count, page: paging.page, pageSize: paging.pageSize, ...(totals ? { totals } : {}) };
 };
 
@@ -460,6 +484,7 @@ export const getOpportunity = async (id) => {
     // it — the warranty registration and DLP stages show it. Earlier stages
     // read the live quote instead, so the extra query is only paid late.
     plain.systemSummary = plain.stage >= 7 ? await installedSystemSummary(plain.id) : null;
+    plain.jobNumber = (await jobNumbersFor([plain.id])).get(plain.id) ?? null;
     return plain;
 };
 
@@ -724,6 +749,11 @@ export const updateLead = async (id, payload = {}, actor, ctx = null) => {
     if (fields.lifecycle && fields.lifecycle !== lifecycleWas && ["Lost", "Closed"].includes(fields.lifecycle)) {
         const { releaseJobReservations } = await import("../../inventory/service/stockService.js");
         await releaseJobReservations(opportunity.id).catch(() => {});
+    }
+    // A lost job also lets go of the crew days booked for it (Crew availability).
+    if (fields.lifecycle === "Lost" && lifecycleWas !== "Lost") {
+        const { releaseJobBookings } = await import("../../crew/service/crewService.js");
+        await releaseJobBookings(opportunity.id).catch((err) => logger.error(`Releasing crew days for lost job ${opportunity.id} failed: ${err.message}`));
     }
 
     const updated = await getOpportunity(opportunity.id);

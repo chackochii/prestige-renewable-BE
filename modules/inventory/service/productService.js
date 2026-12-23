@@ -11,7 +11,7 @@ import { parseId } from "../../../utils/ids.js";
 import { assertUnitAccess } from "../../../utils/unitScope.js";
 import { userHasPermission } from "../../role/service/roleService.js";
 import { createEquipment, deleteEquipment, getEquipment, listEquipment, pricingOf, updateEquipment } from "../../equipment/service/equipmentService.js";
-import { httpError, isServiceProduct, optionalQty, productLabel, q3, stockUnitOf } from "./shared.js";
+import { UNSTOCKED_KINDS, httpError, isServiceProduct, optionalQty, productLabel, q3, stockUnitOf } from "./shared.js";
 import { unitStockTotals } from "./jobStockService.js";
 import { receiveStock } from "./stockService.js";
 
@@ -31,7 +31,7 @@ const unitOf = (query) => {
 
 const withStock = (item, totals, showCost) => {
     const t = totals.get(item.id) ?? { onHand: 0, reserved: 0, available: 0, reorderLevel: null };
-    const stocked = item.category?.kind !== "service";
+    const stocked = !UNSTOCKED_KINDS.includes(item.category?.kind);
     return {
         ...item,
         stocked,
@@ -168,7 +168,7 @@ export const createProduct = async (body = {}, actor, ctx) => {
     await assertMayPrice(actor, body);
     if (!body.categoryId) throw httpError(400, "Pick the product's category", [{ field: "categoryId", message: "Pick a category." }]);
     const created = await createEquipment(body, actor, ctx);
-    const isService = created.category?.kind === "service";
+    const isService = UNSTOCKED_KINDS.includes(created.category?.kind);
     if (!isService) {
         await saveLevels(created.id, businessUnitId, body.stockSettings ?? []);
         for (const entry of Array.isArray(body.openingStock) ? body.openingStock : []) {

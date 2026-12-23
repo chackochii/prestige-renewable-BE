@@ -49,18 +49,8 @@ export const signGoogleAdsState = (user, { connectionId, returnPath }) =>
         expiresIn: "15m",
     });
 
-// A token that can only finish setting up a PIN: issued when someone signs in
-// with the temporary PIN an administrator gave them. It opens GET /users/me
-// and POST /users/me/pin (which answers with a full session token) and nothing
-// else — tokenValidator refuses it on every other route.
-export const PIN_SETUP_SCOPE = "pin_setup";
-export const signPinSetupToken = (user) =>
-    jwt.sign({ sub: String(user.id), scope: PIN_SETUP_SCOPE }, secret(), {
-        expiresIn: process.env.PIN_SETUP_TOKEN_EXPIRES_IN || "30m",
-    });
-
-// The same for a password: issued when someone signs in with the temporary
-// password an administrator set (adding them, or a reset). It opens
+// A token that can only finish setting up a password: issued when someone signs
+// in with the temporary password an administrator set (adding them, or a reset). It opens
 // GET /users/me and POST /users/me/password (which answers with a full session
 // token) and nothing else.
 export const PASSWORD_SETUP_SCOPE = "password_setup";

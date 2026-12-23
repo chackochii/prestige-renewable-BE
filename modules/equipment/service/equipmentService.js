@@ -152,7 +152,8 @@ export const listEquipment = async (query = {}, { showCost = false } = {}) => {
         where[Op.or] = [{ name: { [Op.iLike]: term } }, { sku: { [Op.iLike]: term } }, { brand: { [Op.iLike]: term } }, { model: { [Op.iLike]: term } }];
     }
     const include = INCLUDE.map((i) => ({ ...i }));
-    if (query.kind) include[0] = { ...include[0], where: { kind: String(query.kind) }, required: true };
+    // ?kind=service, or several: ?kind=equipment,service
+    if (query.kind) include[0] = { ...include[0], where: { kind: { [Op.in]: String(query.kind).split(",").map((k) => k.trim()).filter(Boolean) } }, required: true };
     if (!isBlank(query.supplierId)) {
         const supplierId = parseId(query.supplierId, "supplierId");
         const ids = (await EquipmentSupplierPrice.findAll({ where: { supplierId }, attributes: ["equipmentId"], raw: true })).map((r) => r.equipmentId);

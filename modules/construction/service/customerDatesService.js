@@ -13,7 +13,7 @@ import logger from "../../../utils/logger.js";
 import { describeError } from "../../../utils/describeError.js";
 import { notify } from "../../notification/service/notificationService.js";
 import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService.js";
-import { EMPTY_RECORD, availabilityOf, freeCrewsFor, loadJobOpportunity, present, rowFor, saveRecord, todayFor } from "./constructionService.js";
+import { EMPTY_RECORD, availabilityOf, crewIdsOf, freeCrewsFor, loadJobOpportunity, present, rowFor, saveRecord, todayFor } from "./constructionService.js";
 import { recipientOf } from "./docShareService.js";
 
 const { BusinessUnit, ConstructionJob, CrewBooking, Opportunity, sequelize } = db;
@@ -97,9 +97,14 @@ export const changeCustomerDates = async (opportunityId, body = {}, actor) => {
         const passed = fresh.filter((s) => s.date < today);
         if (passed.length) throw httpError(400, `${passed[0].date} has passed`);
         if (fresh.some((s) => s.date > addDays(today, MAX_AHEAD_DAYS))) throw httpError(400, "Pick a date within the next year");
-        const free = await freeCrewsFor(opportunity.businessUnitId, fresh, { ownJob: opportunity.id, transaction });
+        // The crew picked in step 1 is the one that has to be free (any crew of the unit until one is picked).
+        const picked = crewIdsOf(record);
+        const free = await freeCrewsFor(opportunity.businessUnitId, fresh, { ownJob: opportunity.id, crewIds: picked, transaction });
         const none = [...new Set(fresh.filter((_, i) => !free[i].length).map((s) => `${s.date} (${s.time})`))];
-        if (none.length) throw httpError(409, `No crew has marked itself free on ${none.join(", ")}`, none.map((d) => ({ field: "slots", message: `No crew is free on ${d}.` })));
+        if (none.length) {
+            const who = picked.length ? "The crew picked for this job is not free" : "No crew has marked itself free";
+            throw httpError(409, `${who} on ${none.join(", ")}`, none.map((d) => ({ field: "slots", message: `${picked.length ? "The crew picked for this job is not free" : "No crew is free"} on ${d}.` })));
+        }
         for (const s of fresh) list.set(keyOf(s), s);
         await putAvailability(record, [...list.values()], { source: "phone", by: actor?.name ?? "", opportunityId: opportunity.id, today, transaction });
         await saveRecord(current, record, actor, transaction);
@@ -174,15 +179,18 @@ const fromToken = async (token) => {
     return { row, opportunity };
 };
 
-/** The working days from tomorrow on which a crew can be booked for this job, with the halves that can: [{ date, times: ["morning", "afternoon"] }]. */
-const offeredDays = async (opportunity, today, transaction = null) => {
+/**
+ * The working days from tomorrow on which a crew can be booked for this job, with the halves that can: [{ date, times: ["morning", "afternoon"] }].
+ * Once crews are picked for the job (`crewIds`) only theirs count, so the customer is never offered a half-day the job's own crew cannot do.
+ */
+const offeredDays = async (opportunity, today, crewIds = null, transaction = null) => {
     const days = [];
     for (let n = 1; days.length < OFFERED_WORKING_DAYS; n++) {
         const date = addDays(today, n);
         if (![0, 6].includes(atNoon(date).getUTCDay())) days.push({ date });
     }
     const halves = days.flatMap((d) => TIMES.map((time) => ({ date: d.date, time })));
-    const free = await freeCrewsFor(opportunity.businessUnitId, halves, { ownJob: opportunity.id, transaction });
+    const free = await freeCrewsFor(opportunity.businessUnitId, halves, { ownJob: opportunity.id, crewIds, transaction });
     return days
         .map((d) => ({ date: d.date, times: TIMES.filter((time) => free[halves.findIndex((h) => h.date === d.date && h.time === time)].length) }))
         .filter((d) => d.times.length);
@@ -201,7 +209,7 @@ export const getPublicCustomerDates = async (token) => {
     const task = record.tasks.customer_slots;
     const unit = await BusinessUnit.findByPk(opportunity.businessUnitId);
     const state = await stateOf(opportunity, record);
-    const offeredList = state === "open" ? await offeredDays(opportunity, await todayFor(opportunity.businessUnitId)) : [];
+    const offeredList = state === "open" ? await offeredDays(opportunity, await todayFor(opportunity.businessUnitId), crewIdsOf(record)) : [];
     const days = offeredList.map((d) => d.date);
     const times = Object.fromEntries(offeredList.map((d) => [d.date, d.times])); // the halves a crew is free for, per day
     const offered = new Set(days);
@@ -233,7 +241,7 @@ export const submitPublicCustomerDates = async (token, body = {}) => {
         const record = copyRecord(current);
         const state = await stateOf(opportunity, record, transaction);
         if (state !== "open") throw httpError(409, state === "booked" ? "Your install date is already booked. Please call us to change it." : "These dates can no longer be changed. Please call us.");
-        const offeredList = await offeredDays(opportunity, today, transaction);
+        const offeredList = await offeredDays(opportunity, today, crewIdsOf(record), transaction);
         const offered = new Set(offeredList.map((d) => d.date));
         const timesOn = new Map(offeredList.map((d) => [d.date, d.times]));
         if (slots.some((s) => !timesOn.get(s.date)?.includes(s.time))) throw httpError(409, "Some of those days are no longer available. Please reload the page and choose again.");

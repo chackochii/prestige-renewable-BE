@@ -11,10 +11,14 @@
 const SENSITIVE_PARAMS = ["token", "access_token", "password", "secret", "key", "signature", "code", "state"];
 const QUERY_PATTERN = new RegExp(`([?&](?:${SENSITIVE_PARAMS.join("|")})=)[^&\\s]+`, "gi");
 
-// Path segments that are themselves the credential: /site-visits/<token>, the
-// customer's /public/proposals/<token> link, a shared client document and the
-// feedback form.
-const PATH_PATTERN = /(\/site-visits\/|\/public\/proposals\/|\/public\/client-documents\/|\/public\/feedback\/)[^/?#\s]+/gi;
+// Path segments that are themselves the credential. Every customer-, crew- and
+// supplier-facing link under /api/public carries its token in the path:
+// proposals, supplier purchase orders, the crew's pre-start pack and job form,
+// the customer's dates and invoice pages, shared client documents and the
+// feedback form. (Anchored to /public/ because /inventory/purchase-orders/1 is
+// an ordinary id.) The site-visit form is matched wherever it is mounted.
+const PUBLIC_LINKS = ["proposals", "purchase-orders", "crew-pre-start", "crew-form", "customer-dates", "invoice", "client-documents", "feedback", "site-visits"];
+const PATH_PATTERN = new RegExp(`(\\/public\\/(?:${PUBLIC_LINKS.join("|")})\\/|\\/site-visits\\/)[^/?#\\s]+`, "gi");
 
 /** The URL with any credential-bearing query value or path segment replaced. */
 export const redactUrl = (url) =>

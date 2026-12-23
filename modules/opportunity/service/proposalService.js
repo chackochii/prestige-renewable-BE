@@ -292,7 +292,9 @@ const applyResponse = async (opportunity, proposal, { decision, name, note, chan
     if (decision === "accepted") {
         const version = proposal.quoteVersionId ? await QuoteVersion.findByPk(proposal.quoteVersionId, { attributes: ["id", "grandTotal", "snapshot"] }) : null;
         const accepted = exGstTotalOf(version ?? { grandTotal: proposal.grandTotal });
-        if (accepted !== null) await opportunity.update({ acceptedValue: accepted });
+        // Invoices are cut from the price with GST, the pipeline counts it without.
+        const incGst = Number(version?.grandTotal ?? proposal.grandTotal);
+        if (accepted !== null) await opportunity.update({ acceptedValue: accepted, ...(Number.isFinite(incGst) ? { acceptedValueIncGst: Math.round(incGst * 100) / 100 } : {}) });
     }
 
     const who = channel === "customer" ? `${name || "The customer"} (online)` : `${actor?.name || "Sales"}, on the customer's behalf${name ? ` (${name})` : ""}`;

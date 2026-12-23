@@ -110,7 +110,7 @@ export const getDashboard = async (query = {}, actor) => {
         finance: seesFinance && Promise.all([paymentStats(unitId), billingSection(unitId)]).then(([customerPayments, billing]) => ({ customerPayments, billing })),
         suppliers: seesCost && creditOverview().then(({ data, totals }) => ({ ...totals, attention: data.filter((r) => r.overLimit || r.overdue > 0).slice(0, 5) })),
         pricing: equipmentStats(),
-        recentActivity: seesActivity && recentActivity(unitId, 10),
+        recentActivity: seesActivity && recentActivity(unitId, actor, 10),
     };
     const entries = await Promise.all(Object.entries(tasks).filter(([, task]) => task).map(async ([key, task]) => [key, await task]));
     return { unit: { id: unit.id, code: unit.code, name: unit.name }, generatedAt: new Date().toISOString(), sections: Object.fromEntries(entries) };

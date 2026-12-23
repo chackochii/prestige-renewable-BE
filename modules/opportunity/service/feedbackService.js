@@ -24,6 +24,8 @@ export const LINK_DAYS = 90;
 const CLOSE_STAGE = 9;
 const RECOMMEND = ["yes", "maybe", "no"];
 const MAX_TEXT = 2000;
+export const MAX_REFERRALS = 3;
+const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
 const mac = (opportunityId, salt) => {
     if (!process.env.JWT_SECRET) throw new Error("JWT_SECRET env var is not set");
@@ -48,6 +50,34 @@ const stars = (value, field, required) => {
     return n;
 };
 
+const line = (value, max) => String(value ?? "").trim().replace(/\s+/g, " ").slice(0, max);
+
+/**
+ * The people the client is willing to refer: willRefer "yes" with one to three
+ * { name, phone and/or email, note? }, and their word that those people are happy
+ * to be contacted. "no" (or nothing) keeps none. Returns the fields to store.
+ */
+const referralsFrom = (body) => {
+    const willRefer = body.willRefer === "yes" || body.willRefer === "no" ? body.willRefer : "";
+    if (willRefer !== "yes") return { willRefer, referrals: [] };
+    const list = (Array.isArray(body.referrals) ? body.referrals : []).filter((r) => r && typeof r === "object");
+    if (!list.length) throw httpError(400, "Add the name and a phone number or email of the person you would like to refer", [{ field: "referrals", message: "Add at least one person." }]);
+    if (list.length > MAX_REFERRALS) throw httpError(400, `Share at most ${MAX_REFERRALS} people`, [{ field: "referrals", message: `At most ${MAX_REFERRALS}.` }]);
+    const referrals = list.map((r, i) => {
+        const who = `Person ${i + 1}`;
+        const name = line(r.name, 120);
+        const phone = line(r.phone, 30);
+        const email = line(r.email, 254);
+        if (!name) throw httpError(400, `${who}: add their name`, [{ field: "referrals", message: `${who}: add their name.` }]);
+        if (!phone && !email) throw httpError(400, `${who}: add a phone number or an email`, [{ field: "referrals", message: `${who}: add a phone number or an email.` }]);
+        if (phone && !/^[+\d][\d\s().-]{6,28}$/.test(phone)) throw httpError(400, `${who}: that phone number does not look right`, [{ field: "referrals", message: `${who}: check the phone number.` }]);
+        if (email && !EMAIL_RE.test(email)) throw httpError(400, `${who}: that email address does not look right`, [{ field: "referrals", message: `${who}: check the email address.` }]);
+        return { name, phone, email, note: line(r.note, 300) };
+    });
+    if (body.referralConsent !== true) throw httpError(400, "Please confirm the people you named are happy for us to contact them", [{ field: "referralConsent", message: "Tick to confirm." }]);
+    return { willRefer, referrals, referralConsent: true };
+};
+
 /** The form's answers, checked. */
 const answersFrom = (body) => {
     const rating = stars(body.rating, "rating", true);
@@ -60,6 +90,7 @@ const answersFrom = (body) => {
         comments: text(body.comments),
         issues: text(body.issues),
         allowTestimonial: body.allowTestimonial === true,
+        ...referralsFrom(body),
     };
 };
 
@@ -178,11 +209,12 @@ export const submitPublicFeedback = async (token, body = {}) => {
         if (before.response) throw closed(); // sent twice at once
         return { feedback: { ...before, response }, ...reopenDefects(record, response) };
     });
-    await recordSystemEvent(opportunity, `Client feedback: ${response.rating} of 5 stars${response.issues ? ", with something still not right" : ""}`, null).catch(() => {});
+    const referred = response.referrals?.length ?? 0;
+    await recordSystemEvent(opportunity, `Client feedback: ${response.rating} of 5 stars${response.issues ? ", with something still not right" : ""}${referred ? `, and ${referred} referral${referred === 1 ? "" : "s"} shared` : ""}`, null).catch(() => {});
     await notify({
         event: "feedback.received",
         title: `${opportunity.number}: client feedback, ${response.rating} of 5 stars`,
-        body: `${customerLabel(opportunity)}${response.issues ? ` — still not right: ${response.issues.slice(0, 200)}` : ""}`,
+        body: `${customerLabel(opportunity)}${response.issues ? ` — still not right: ${response.issues.slice(0, 200)}` : ""}${referred ? ` — shared ${referred} referral${referred === 1 ? "" : "s"}: see the Close stage` : ""}`,
         userIds: assignedUserIds(opportunity),
         ...(response.issues ? { priority: "high" } : {}),
         opportunity,

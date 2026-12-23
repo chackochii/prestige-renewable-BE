@@ -1,6 +1,7 @@
 // Equipment and service categories: a category ID (CAT-001), the kind, and
 // whether it is active. Items count against a category (equipment.category_id);
 // a category with items can be deactivated but not removed.
+// equipment = stocked goods; service = labour and other work, quoted and not stocked.
 export const CATEGORY_KINDS = ["equipment", "service"];
 
 export default (sequelize, DataTypes) => {

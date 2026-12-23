@@ -17,6 +17,7 @@ import { PAYMENT_STATUSES, RECEIPT_METHODS } from "../model/customerPayment.js";
 import { planStagesOf, syncPlan } from "./invoicePlanService.js";
 import { STAGE_KEY, calendarDate, checkedExtras, daysBetween, extrasTotal } from "./invoiceRules.js";
 import { httpError, isBlank, requiredText, optionalText, optionalLongText, money, oneOf, today, round2, userBrief } from "../../equipment/service/shared.js";
+import { contractIncGstOf } from "../contract.js";
 
 const { CustomerPayment, Opportunity, BusinessUnit, Project, User } = db;
 
@@ -26,7 +27,7 @@ const INCLUDE = [
     {
         model: Opportunity,
         as: "opportunity",
-        attributes: ["id", "number", "stage", "lifecycle", "businessUnitId", "customerLegalName", "customerTradingName", "acceptedValue", "customerEmail", "customerPhone", "salespersonId", "leadOwnerId", "estimatorId", "operationalCoordinatorId", "deliveryOwnerId"],
+        attributes: ["id", "number", "stage", "lifecycle", "businessUnitId", "customerLegalName", "customerTradingName", "acceptedValue", "acceptedValueIncGst", "customerEmail", "customerPhone", "salespersonId", "leadOwnerId", "estimatorId", "operationalCoordinatorId", "deliveryOwnerId"],
     },
     // timezone: a payment is due, overdue and received on the unit's calendar.
     { model: BusinessUnit, as: "businessUnit", attributes: ["id", "code", "name", "timezone"] },
@@ -222,14 +223,14 @@ const assertBase = (amountInc, extras) => {
 
 /** The live invoices of the job, with this one at `amountInc` less `extras`, cannot come to more than the accepted value. */
 const assertWithinContract = async ({ job, amountInc, extras, exceptId = null, transaction }) => {
-    const contract = round2(Number(job.acceptedValue) || 0);
+    const contract = contractIncGstOf(job);
     const where = { opportunityId: job.id, status: { [Op.ne]: "cancelled" } };
     if (exceptId) where.id = { [Op.ne]: exceptId };
     const others = await CustomerPayment.findAll({ where, attributes: ["id", "amountInc", "notes"], transaction });
     const billed = round2(others.reduce((sum, p) => sum + Number(p.amountInc) - extrasTotal(p.notes), 0));
     const base = round2(amountInc - extras);
     if (round2(billed + base) > contract + 0.01)
-        throw httpError(409, `That would invoice ${fmt(round2(billed + base))} of the ${fmt(contract)} accepted value. Only ${fmt(Math.max(0, round2(contract - billed)))} is left to invoice.`);
+        throw httpError(409, `That would invoice ${fmt(round2(billed + base))} of the ${fmt(contract)} accepted price (GST included). Only ${fmt(Math.max(0, round2(contract - billed)))} is left to invoice.`);
 };
 
 /** A stage of the plan is invoiced once: a second live invoice for it is refused. */

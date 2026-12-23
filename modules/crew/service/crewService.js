@@ -212,3 +212,11 @@ export const setCrewDays = async (id, body = {}, actor) => {
     const rows = await CrewDay.findAll({ where: { crewId: crew.id, day: { [Op.between]: [touched[0], touched[touched.length - 1]] } }, attributes: ["day", "state"], raw: true });
     return { crewId: crew.id, days: Object.fromEntries(rows.map((r) => [r.day, r.state])) };
 };
+
+/**
+ * A job that was lost lets go of the crew days booked for it, so the crews show
+ * as free again on the calendar. Called by the lifecycle change; returns how
+ * many bookings were released. Closed (finished) jobs keep their days: they are
+ * the record of when the work was done.
+ */
+export const releaseJobBookings = async (opportunityId) => CrewBooking.destroy({ where: { opportunityId } });

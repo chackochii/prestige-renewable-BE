@@ -6,9 +6,6 @@ import {
     createUser,
     updateUser,
     resetPassword,
-    resetPin,
-    clearPin,
-    setOwnPin,
     setOwnPassword,
     deleteUser,
     loginUser,
@@ -17,11 +14,12 @@ import asyncHandler from "../../../utils/asyncHandler.js";
 import { successResponse } from "../../../utils/apiResponse.js";
 
 export const login = asyncHandler(async (req, res) => {
-    const { email, password, pin } = req.body;
+    // An empty request is a 400 from loginUser, not a crash on a missing body.
+    const { email, password } = req.body ?? {};
 
-    const { token, user, mustChangePin, mustChangePassword } = await loginUser({ email, password, pin }, req.activity);
+    const { token, user, mustChangePassword } = await loginUser({ email, password }, req.activity);
 
-    successResponse(res, { token, user, mustChangePin, mustChangePassword });
+    successResponse(res, { token, user, mustChangePassword });
 });
 
 // The signed-in person sets their own password (first sign-in with a temporary
@@ -32,16 +30,9 @@ export const setMyPassword = asyncHandler(async (req, res) => {
     successResponse(res, { token, user, message: "Password set" });
 });
 
-// The signed-in person sets or changes their own PIN; answers with a full session token.
-export const setMyPin = asyncHandler(async (req, res) => {
-    const { token, user } = await setOwnPin(req.user.id, req.body, req.activity);
-
-    successResponse(res, { token, user, message: "PIN set" });
-});
-
 // Current user, resolved from the bearer token (tokenValidator sets req.user)
 export const me = asyncHandler(async (req, res) => {
-    const user = await getUserWithPermissions(req.user.id);
+    const user = await getUserWithPermissions(req.user); // already loaded by tokenValidator
 
     successResponse(res, { data: user });
 });
@@ -78,8 +69,7 @@ export const getOne = asyncHandler(async (req, res) => {
 export const create = asyncHandler(async (req, res) => {
     const user = await createUser(req.body, req.user ?? null, req.activity);
 
-    // The temporary PIN rides beside the record, once, for the administrator to pass on.
-    successResponse(res, { data: user, ...(user.temporaryPin ? { temporaryPin: user.temporaryPin } : {}) }, 201);
+    successResponse(res, { data: user }, 201);
 });
 
 export const update = asyncHandler(async (req, res) => {
@@ -92,19 +82,6 @@ export const changePassword = asyncHandler(async (req, res) => {
     await resetPassword(req.params.id, req.body.password, req.user ?? null, req.activity);
 
     successResponse(res, { message: "Password updated successfully" });
-});
-
-// An administrator issues a (new) temporary PIN — returned once.
-export const changePin = asyncHandler(async (req, res) => {
-    const { temporaryPin, user } = await resetPin(req.params.id, req.body, req.user ?? null, req.activity);
-
-    successResponse(res, { data: user, temporaryPin, message: "Temporary PIN issued — the user sets their own on first login" });
-});
-
-export const removePin = asyncHandler(async (req, res) => {
-    await clearPin(req.params.id, req.user ?? null, req.activity);
-
-    successResponse(res, { message: "PIN removed" });
 });
 
 export const remove = asyncHandler(async (req, res) => {

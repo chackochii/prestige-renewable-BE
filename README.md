@@ -627,23 +627,14 @@ Migrations `20261114000001`–`20261114000005`. Run `npm run db:migrate`, and on
 | `LEAD_DUPLICATE_CHECK` | `warn` | `warn` saves a staff-entered lead whose phone or email matches an active lead in the unit and returns the matches as `duplicateWarnings` (a duplicate never refuses a lead; the old `block` value reads as `warn`); `off` skips the check. Inbound and public-form leads keep their own handling. |
 | `QUOTE_APPROVAL_REQUIRED` | unset | `true` makes every unit refuse to send a quote version that a Senior Sales Representative has not approved. Per unit: `business_units.metadata.quoteApprovalRequired = true`. Off by default so proposals keep sending until the approval screens ship. |
 | `EQUIPMENT_DEFAULT_MARGIN_PCT` | `20` | The margin applied to equipment without one of its own. |
-| `PIN_SETUP_TOKEN_EXPIRES_IN` | `30m` | How long the token from a temporary-PIN login lasts. |
 
 ### Permissions and roles
 
 New codes, editable on the roles screen like the rest: `pricing.cost.read` (purchase prices and margins — management and procurement; sales sees the sales price list only), `equipment.update`, `suppliers.credit.manage`, `loans.create|read|update|delete`, `quotes.approve`, `activity.read`. New role **SSREP — Senior Sales Representative**: a sales representative's grants plus `leads.approve` (reassign leads, override a duplicate) and `quotes.approve`. On an existing database the migration copies SREP's current grants (pages included) to SSREP.
 
-### Users: temporary PINs
+### Users: sign-in
 
-| Method | Route | Body → returns |
-|---|---|---|
-| `POST` | `/api/users` | as before; `password` becomes optional when `temporaryPin` (4–8 digits) or `issuePin: true` is sent → `{ data, temporaryPin }` (returned once) |
-| `POST` | `/api/users/login` | `{ email, password }` or `{ email, pin }` → `{ token, user, mustChangePin }`. With a temporary PIN the token only opens `GET /users/me` and `POST /users/me/pin` |
-| `POST` | `/api/users/me/pin` | `{ pin, currentPin? \| currentPassword? }` → `{ token, user }` — a full session. Repeated or sequential PINs are refused |
-| `POST` | `/api/users/:id/pin/reset` | `admin.update` — `{ temporaryPin? }` → a new temporary PIN |
-| `DELETE` | `/api/users/:id/pin` | `admin.update` — password-only sign-in (refused when the user has no password) |
-
-`/users/me` and the login payload also carry `hasPin`, `mustChangePin`, `pinSetAt`. Hashes are never returned.
+Everyone signs in with email and password (`POST /api/users/login`, `{ email, password }`). The login PIN that used to sit beside it was removed in Dec 2026 (migration `20261229000001-remove-login-pin`: it drops the PIN columns and refuses to run while any user has no password).
 
 ### Users: own password at first sign-in
 

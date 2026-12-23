@@ -9,7 +9,7 @@ export const getAll = asyncHandler(async (req, res) => {
 });
 
 export const getForEntity = asyncHandler(async (req, res) => {
-    const rows = await activityFor(req.params.type, req.params.id);
+    const rows = await activityFor(req.params.type, req.params.id, req.user);
 
     successResponse(res, { data: rows });
 });

@@ -56,8 +56,22 @@ const linesOf = (row) => (Array.isArray(row?.boq) ? row.boq : []);
 
 // ---- The job and its materials list -----------------------------------------------------
 
+const productIdOf = (item) => (/^product:(\d+)$/.test(String(item?.itemKey ?? "")) ? Number(String(item.itemKey).slice(8)) : null);
+
+/** The ids of the products these quotes name that sit in a service category (quoted, not stocked). */
+export const unstockedProductIds = async (snapshots) => {
+    const ids = new Set();
+    for (const snapshot of snapshots) {
+        const items = Array.isArray(snapshot?.quote?.items) ? snapshot.quote.items : Array.isArray(snapshot?.items) ? snapshot.items : [];
+        for (const item of items) if (productIdOf(item)) ids.add(productIdOf(item));
+    }
+    if (!ids.size) return new Set();
+    const rows = await db.Equipment.findAll({ where: { id: { [Op.in]: [...ids] } }, include: [{ model: db.EquipmentCategory, as: "category", attributes: ["kind"], where: { kind: { [Op.in]: ["service"] } }, required: true }], attributes: ["id"] });
+    return new Set(rows.map((r) => r.id));
+};
+
 /** The accepted quote's items as materials-list lines: what was quoted is what the site needs until the coordinator says otherwise. */
-const linesFromSnapshot = (snapshot) => {
+export const linesFromSnapshot = (snapshot, unstocked = new Set()) => {
     const items = Array.isArray(snapshot?.quote?.items) ? snapshot.quote.items : Array.isArray(snapshot?.items) ? snapshot.items : [];
     const seen = new Map();
     return items.slice(0, MAX_LINES).map((item, index) => {
@@ -69,11 +83,12 @@ const linesFromSnapshot = (snapshot) => {
         const discount = num(item?.discountPct) ?? 0;
         return {
             key: n > 1 ? `${base}_${n}` : base,
-            kind: SERVICE_PATTERN.test(`${item?.itemKey ?? ""} ${item?.itemName ?? ""}`) ? "service" : "material",
+            // Work, and products in a service category (quoted, never stocked), have no stock to secure.
+            kind: SERVICE_PATTERN.test(`${item?.itemKey ?? ""} ${item?.itemName ?? ""}`) || unstocked.has(productIdOf(item)) ? "service" : "material",
             item: oneLine(item?.itemName, 160) || base,
             brand: oneLine(item?.brand, 120) || null,
             // The inventory product the quote line is ("product:<id>"); older lines are found by name.
-            productId: /^product:(\d+)$/.test(String(item?.itemKey ?? "")) ? Number(String(item.itemKey).slice(8)) : null,
+            productId: productIdOf(item),
             unit: oneLine(item?.unit, 30) || "ea",
             proposalQty: quantity,
             siteQty: quantity,
@@ -95,7 +110,7 @@ const ensureJob = async (opportunity, actor = null) => {
     const accepted = (await acceptedProposalsFor([opportunity.id])).get(opportunity.id) ?? null;
     const row = await ProcurementJob.create({
         opportunityId: opportunity.id,
-        boq: linesFromSnapshot(accepted?.quoteVersion?.snapshot),
+        boq: linesFromSnapshot(accepted?.quoteVersion?.snapshot, await unstockedProductIds([accepted?.quoteVersion?.snapshot])),
         enteredAt: opportunity.stage === PROCUREMENT_STAGE ? opportunity.slaStartedAt ?? new Date() : new Date(),
     });
     await recordSystemEvent(
@@ -287,7 +302,8 @@ export const procurementBoard = async (query = {}, actor) => {
     const unrecorded = wanted.filter((id) => !rows.has(id));
     if (unrecorded.length) {
         const quoted = await acceptedProposalsFor(unrecorded);
-        for (const id of unrecorded) boqOf.set(id, linesFromSnapshot(quoted.get(id)?.quoteVersion?.snapshot));
+        const unstocked = await unstockedProductIds(unrecorded.map((id) => quoted.get(id)?.quoteVersion?.snapshot));
+        for (const id of unrecorded) boqOf.set(id, linesFromSnapshot(quoted.get(id)?.quoteVersion?.snapshot, unstocked));
     }
     const statuses = await jobStockStatuses(wanted.map((id) => ({ id, boq: boqOf.get(id) ?? [] })));
     const summaryOf = (id) => {

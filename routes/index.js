@@ -20,6 +20,7 @@ import constructionRoutes from "./constructionRoutes.js";
 import inboundLeadRoutes from "./inboundLeadRoutes.js";
 import integrationRoutes from "./integrationRoutes.js";
 import inventoryRoutes from "./inventoryRoutes.js";
+import labourRoutes from "./labourRoutes.js";
 import marketingRoutes from "./marketingRoutes.js";
 import notificationRoutes from "./notificationRoutes.js";
 import opportunityRoutes from "./opportunityRoutes.js";
@@ -57,6 +58,7 @@ router.use("/construction", constructionRoutes); // a job's construction record,
 router.use("/inbound-leads", inboundLeadRoutes); // the lead inbox (ad-platform leads awaiting review)
 router.use("/integrations", integrationRoutes); // lead connections (admin)
 router.use("/inventory", inventoryRoutes); // products, stock, warehouses, job reservations, purchase orders, the quote price list
+router.use("/labour", labourRoutes); // the priced labour and service list the quote offers
 router.use("/marketing", marketingRoutes); // campaign briefs, approval, performance, Google Ads sync
 router.use("/notifications", notificationRoutes);
 router.use("/opportunities", opportunityRoutes);

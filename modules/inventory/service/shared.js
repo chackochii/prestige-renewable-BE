@@ -36,7 +36,9 @@ export const cleanSerials = (value) => {
     return out;
 };
 
-export const isServiceProduct = (product) => product?.category?.kind === "service";
+/** Category kinds whose products are quoted but never stocked: labour and other services. */
+export const UNSTOCKED_KINDS = ["service"];
+export const isServiceProduct = (product) => UNSTOCKED_KINDS.includes(product?.category?.kind);
 
 export const loadWarehouse = async (id, actor, { transaction = null, mustBeActive = true } = {}) => {
     const warehouse = await Warehouse.findByPk(parseId(id, "warehouse id"), { transaction });

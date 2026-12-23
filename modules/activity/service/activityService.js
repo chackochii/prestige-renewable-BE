@@ -120,9 +120,10 @@ const dateOf = (value, label, endOfDay = false) => {
 
 /**
  * ?businessUnitId=&entityType=&entityId=&actorId=&action=&source=&from=&to=&search=&page=&pageSize=
- * Newest first. Rows are unit-scoped like everything else: a caller sees the
- * units they are assigned to (plus rows with no unit — users, equipment —
- * which are shared); ADM sees all.
+ * Newest first. Rows are unit-scoped like everything else: a caller sees only
+ * the units they are assigned to. Rows that belong to no unit (everyone's
+ * sign-ins with their IP address, user and supplier changes) are system-wide,
+ * so only ADM sees them. ADM sees all.
  */
 export const listActivity = async (query = {}, actor) => {
     const where = {};
@@ -132,7 +133,7 @@ export const listActivity = async (query = {}, actor) => {
         if (scope && !scope.includes(unitId)) throw httpError(403, "This business unit is outside your assignments");
         where.businessUnitId = unitId;
     } else if (scope) {
-        where[Op.or] = [{ businessUnitId: { [Op.in]: scope } }, { businessUnitId: null }];
+        where.businessUnitId = { [Op.in]: scope };
     }
     if (query.entityType) where.entityType = oneLine(query.entityType, 40);
     if (query.entityId) where.entityId = oneLine(String(query.entityId), 40);
@@ -157,10 +158,19 @@ export const listActivity = async (query = {}, actor) => {
     return { data: rows.map(presentActivity), total: count, page: paging.page, pageSize: paging.pageSize };
 };
 
-/** Everything recorded against one entity, newest first (capped). */
-export const activityFor = async (entityType, entityId, { limit = 100 } = {}) => {
+/**
+ * Everything recorded against one entity, newest first (capped). Scoped like
+ * the list: someone assigned to units sees only the rows of those units, so a
+ * record id from another unit (or a system-wide one) shows them nothing.
+ */
+export const activityFor = async (entityType, entityId, actor, { limit = 100 } = {}) => {
+    const scope = unitScopeOf(actor);
     const rows = await ActivityLog.findAll({
-        where: { entityType: oneLine(entityType, 40), entityId: oneLine(String(entityId), 40) },
+        where: {
+            entityType: oneLine(entityType, 40),
+            entityId: oneLine(String(entityId), 40),
+            ...(scope ? { businessUnitId: { [Op.in]: scope } } : {}),
+        },
         include: INCLUDE,
         order: [["createdAt", "DESC"], ["id", "DESC"]],
         limit,
@@ -168,10 +178,13 @@ export const activityFor = async (entityType, entityId, { limit = 100 } = {}) =>
     return rows.map(presentActivity);
 };
 
-/** The last few changes in a unit, for the dashboard. */
-export const recentActivity = async (businessUnitId, limit = 10) => {
+/** The last few changes in a unit, for the dashboard (system-wide rows only for ADM). */
+export const recentActivity = async (businessUnitId, actor, limit = 10) => {
+    // The route already checked the unit; this keeps the service safe on its own.
+    const scope = unitScopeOf(actor);
+    if (scope && !scope.includes(Number(businessUnitId))) return [];
     const rows = await ActivityLog.findAll({
-        where: { [Op.or]: [{ businessUnitId }, { businessUnitId: null }] },
+        where: scope === null ? { [Op.or]: [{ businessUnitId }, { businessUnitId: null }] } : { businessUnitId },
         include: INCLUDE,
         order: [["createdAt", "DESC"], ["id", "DESC"]],
         limit,

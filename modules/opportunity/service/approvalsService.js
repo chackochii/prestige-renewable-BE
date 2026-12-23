@@ -917,7 +917,7 @@ const afterStatusChange = async (opportunity, row, actor) => {
     if (row.status === "rejected" && opportunity.stage > APPROVALS_STAGE) {
         // Failed after the job moved on: procurement and the coordinators review it.
         const title = `${opportunity.number}: ${label} ${verb} — approval review needed`;
-        const body = `${customerLabel(opportunity)} — ${label} was ${verb}${why ? `: ${why}` : ""} after the job was sent to procurement. Review the job; reopen its approvals if they need to change.`;
+        const body = `${customerLabel(opportunity)} — ${label} was ${verb}${why ? `: ${why}` : ""} after the job was sent to Product Allocation. Review the job; reopen its approvals if they need to change.`;
         await notify({ event: "approvals.review_needed", title, body, roleCode: PROCUREMENT_ROLE, userIds: assignedUserIds(opportunity), opportunity, actor });
         await notify({ event: "approvals.review_needed", title, body, roleCode: OPERATIONS_COORDINATOR_ROLE, opportunity, actor });
         await notify({ event: "approvals.review_needed", title, body, roleCode: BUSINESS_OWNER_ROLE, opportunity, actor });
@@ -1326,6 +1326,9 @@ export const resolveRejection = async (id, type, payload = {}, actor) => {
         // Lost: the stock held for it goes back to free stock (Inventory).
         const { releaseJobReservations } = await import("../../inventory/service/stockService.js");
         await releaseJobReservations(opportunity.id).catch(() => {});
+        // ...and the crew days booked for it.
+        const { releaseJobBookings } = await import("../../crew/service/crewService.js");
+        await releaseJobBookings(opportunity.id).catch(() => {});
         await recordSystemEvent(opportunity, `Closed as lost from Approvals — ${label} ${finer} — ${LOST_REASONS[lostReason]}: ${reason}`.slice(0, 5000), actor);
         await notify({
             event: "lifecycle.changed",
