@@ -832,8 +832,8 @@ export const advanceStage = async (id, actor, message = {}) => {
     }
 
     // Leaving procurement needs the purchase order released (CL-13); leaving
-    // construction needs the materials confirmed ready (CL-14) and the Green
-    // Deal job created (CL-10), which construction works.
+    // construction needs every construction task done. The Green Deal job id
+    // (CL-10) is optional and does not hold the job back.
     if (opportunity.stage === PROCUREMENT_STAGE) {
         const blocker = await procurementBlocker(opportunity);
         if (blocker) throw httpError(400, blocker);

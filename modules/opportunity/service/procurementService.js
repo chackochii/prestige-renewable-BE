@@ -13,8 +13,8 @@
 // A quote reserves nothing — reservation starts here.
 //
 // The job leaves procurement once every stocked line is covered by issued or
-// reserved stock (procurementBlocker). It leaves construction once the Green
-// Deal job is created and every construction task is done (constructionBlocker).
+// reserved stock (procurementBlocker). It leaves construction once every
+// construction task is done (constructionBlocker); the Green Deal job id is optional.
 //
 // The old BOQ-vs-site checklists (CL-11 to CL-14), supplier quotes and
 // price-variation approvals were removed in this rebuild; purchase orders are
@@ -483,7 +483,7 @@ export const withdrawRequest = async (id, requestId, actor) => {
     return presentOne(opportunity, row);
 };
 
-/** PUT /:id/procurement/green-deal — { jobId } the job made in Green Deal (blank clears it); construction needs it to move on. */
+/** PUT /:id/procurement/green-deal — { jobId } the job made in Green Deal (blank clears it); optional - construction does not wait for it. */
 export const setGreenDeal = async (id, payload = {}, actor) => {
     const { opportunity, row } = await loadJob(id, actor);
     const jobId = oneLine(payload.jobId, 60);
@@ -515,10 +515,11 @@ export const openConstructionTasks = async (opportunityId) => {
     return CONSTRUCTION_TASKS.filter(([key]) => !row?.record?.tasks?.[key]?.done).map(([, label]) => label);
 };
 
-/** Why the job cannot leave construction, or null: the Green Deal job is created and every construction task is done. */
+/**
+ * Why the job cannot leave construction, or null: every construction task is done. The Green Deal
+ * job id is optional - it can be recorded, but a job does not wait for it.
+ */
 export const constructionBlocker = async (opportunity) => {
-    const row = await ProcurementJob.findOne({ where: { opportunityId: opportunity.id } });
-    if (!row?.greenDeal?.created) return "Create the job in Green Deal and record its id before leaving construction";
     const open = await openConstructionTasks(opportunity.id);
     if (!open.length) return null;
     return `Finish the construction tasks before leaving construction: ${open.slice(0, 4).join(", ")}${open.length > 4 ? ` and ${open.length - 4} more` : ""}`;
