@@ -11,7 +11,9 @@ router.use(tokenValidator);
 
 // Amounts owed by customers, GST included, and the receipts against them.
 // Guarded by the invoicing permissions (finance), the same module as billing.
-router.get("/", requirePermission("invoicing.read"), requireUnitAccess((req) => req.query.businessUnitId), payments.getAll); // ?businessUnitId=&opportunityId=&projectId=&status=&outstanding=1&search=&page=&pageSize= → rows + totals
+router.get("/", requirePermission("invoicing.read"), requireUnitAccess((req) => req.query.businessUnitId), payments.getAll); // ?businessUnitId=&opportunityId=&opportunityIds=1,2,3&projectId=&status=&outstanding=1&receipts=waiting&search=&sort=due|newest&page=&pageSize= → one page + totals over every match
+// The stat cards: the figures over every invoice of the unit, whatever page is open. Before "/:id" so it is not read as an id.
+router.get("/summary", requirePermission("invoicing.read"), requireUnitAccess((req) => req.query.businessUnitId), payments.summary); // ?businessUnitId= → { totals, invoices, receiptsWaiting }
 router.post("/", requirePermission("invoicing.create"), payments.create); // { opportunityId, description, amountEx | amountInc, gstRatePct?, milestone?, dueAt?, invoiceNumber?, projectId?, notes? }
 // A job's invoice plan: the stages its accepted value is billed in and each one's share. The stages still to be
 // invoiced are balanced to 100% whenever an invoice is raised, changed or cancelled (invoicePlanService).

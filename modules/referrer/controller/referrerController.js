@@ -1,4 +1,4 @@
-import { listClientReferrals, listReferrers } from "../service/referrerService.js";
+import { listClientReferrals, listReferrers, listReferrersPage } from "../service/referrerService.js";
 import asyncHandler from "../../../utils/asyncHandler.js";
 import { successResponse } from "../../../utils/apiResponse.js";
 
@@ -9,7 +9,10 @@ export const getAll = asyncHandler(async (req, res) => {
 });
 
 export const getClientReferrals = asyncHandler(async (req, res) => {
-    const referrals = await listClientReferrals(req.query);
+    successResponse(res, await listClientReferrals(req.query));
+});
 
-    successResponse(res, { data: referrals });
+/** The Referrals page's network card: a page of referrers with what each has brought the unit. */
+export const getNetwork = asyncHandler(async (req, res) => {
+    successResponse(res, await listReferrersPage(req.query));
 });

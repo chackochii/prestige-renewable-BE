@@ -171,6 +171,7 @@ export const getUserForActor = async (id, actor) => {
 };
 
 // Filters: role (code), status, businessUnitId, search (name/email). Paginated.
+// `activeAdmins`: how many active administrators the same scope holds, whatever the filters.
 // Scoped actors only see users assigned to at least one of their units.
 export const listUsers = async ({ filters = {}, pagination = {} } = {}, actor = null) => {
     const { role, status, businessUnitId, search } = filters;
@@ -197,15 +198,19 @@ export const listUsers = async ({ filters = {}, pagination = {} } = {}, actor = 
         where.id = { [Op.in]: [...new Set(links.map((link) => link.userId))] };
     }
 
-    const { rows, count } = await User.findAndCountAll({
-        where,
-        include: USER_INCLUDES,
-        order: [["name", "ASC"]],
-        limit: pageSize,
-        offset: (page - 1) * pageSize,
-        distinct: true, // count users, not joined rows
-    });
-    return { data: rows, total: count, page, pageSize };
+    const [{ rows, count }, activeAdmins] = await Promise.all([
+        User.findAndCountAll({
+            where,
+            include: USER_INCLUDES,
+            order: [["name", "ASC"]],
+            limit: pageSize,
+            offset: (page - 1) * pageSize,
+            distinct: true, // count users, not joined rows
+        }),
+        // The Users page keeps the last administrator of its unit from being deleted, whichever page that person is on.
+        User.count({ where: { ...(where.id ? { id: where.id } : {}), status: "active", roles: { [Op.contains]: [SUPER_ROLE_CODE] } } }),
+    ]);
+    return { data: rows, total: count, page, pageSize, activeAdmins };
 };
 
 // Minimal people directory for pickers (assign estimator, owner filters,

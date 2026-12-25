@@ -21,6 +21,7 @@
 import { Op } from "sequelize";
 import db from "../../../models/index.js";
 import { parseId } from "../../../utils/ids.js";
+import { pagingOf } from "../../../utils/pagination.js";
 import { multiLine, oneLine } from "../../../utils/text.js";
 import { assertUnitAccess, canAccessUnit } from "../../../utils/unitScope.js";
 import { usersWithPermissionIn } from "../../../utils/permissionHolders.js";
@@ -209,18 +210,21 @@ const totalsOf = (items) => {
 // ---- Reading ----------------------------------------------------------------
 
 /**
- * ?businessUnitId= (required) &status= &platform= &search= → { items, counts, totals }.
- * Every campaign of the unit matching (a unit runs dozens, not thousands),
- * newest first. counts are per status over the unit regardless of the status
- * filter; totals add up the listed campaigns.
+ * ?businessUnitId= (required) &status= &platform= &search= &page= &pageSize=
+ *   → { items: one page, total, page, pageSize, counts, unapproved, totals }.
+ * Newest first. `status` narrows the rows; `counts` (per status, and `all`) and `totals` cover every campaign
+ * matching the search and platform, whatever the status or page; `unapproved` names the live campaigns that
+ * have no approved brief, for the warning above the list.
  */
 export const listCampaigns = async (query = {}, actor) => {
     const businessUnitId = parseId(query.businessUnitId, "business unit id");
     assertUnitAccess(actor, businessUnitId);
     const where = { businessUnitId };
-    if (query.status) {
+    // The status picks the rows shown, but not the counts and totals, which cover every status.
+    let status = null;
+    if (query.status && query.status !== "all") {
         if (!CAMPAIGN_STATUSES.includes(String(query.status))) throw httpError(400, `status must be one of: ${CAMPAIGN_STATUSES.join(", ")}`);
-        where.status = String(query.status);
+        status = String(query.status);
     }
     if (query.platform) {
         if (!CAMPAIGN_PLATFORMS.includes(String(query.platform))) throw httpError(400, `platform must be one of: ${CAMPAIGN_PLATFORMS.join(", ")}`);
@@ -231,19 +235,27 @@ export const listCampaigns = async (query = {}, actor) => {
         const like = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
         where[Op.or] = ["name", "channel", "audience", "objective"].map((field) => ({ [field]: { [Op.iLike]: like } }));
     }
-    const [rows, countRows] = await Promise.all([
-        Campaign.findAll({ where, include: PEOPLE, order: [["createdAt", "DESC"], ["id", "DESC"]] }),
-        Campaign.findAll({
-            where: { businessUnitId },
-            attributes: ["status", [sequelize.fn("COUNT", sequelize.col("id")), "count"]],
-            group: ["status"],
-            raw: true,
-        }),
-    ]);
-    const items = await presentMany(rows, businessUnitId);
+    // The figures (the totals and the count under each status tab) cover every campaign matching the search
+    // and platform, so they are worked out over all of them; only the rows come a page at a time.
+    // A unit holds some hundreds of campaigns at most, not the thousands of leads they bring in.
+    const rows = await Campaign.findAll({ where, include: PEOPLE, order: [["createdAt", "DESC"], ["id", "DESC"]] });
+    const all = await presentMany(rows, businessUnitId);
     const counts = Object.fromEntries(CAMPAIGN_STATUSES.map((status) => [status, 0]));
-    for (const row of countRows) counts[row.status] = Number(row.count) || 0;
-    return { items, counts, totals: totalsOf(items) };
+    for (const item of all) counts[item.status] = (counts[item.status] ?? 0) + 1;
+    counts.all = all.length;
+    const unapproved = all.filter((item) => item.runningUnapproved).map((item) => ({ id: item.id, name: item.name }));
+
+    const shown = status ? all.filter((item) => item.status === status) : all;
+    const paging = pagingOf(query, { defaultSize: 12, maxSize: 100 });
+    return {
+        items: shown.slice(paging.offset, paging.offset + paging.limit),
+        total: shown.length,
+        page: paging.page,
+        pageSize: paging.pageSize,
+        counts,
+        unapproved,
+        totals: totalsOf(all),
+    };
 };
 
 /** ?businessUnitId= → the approved campaigns, for the lead form's "Campaign" picker. */

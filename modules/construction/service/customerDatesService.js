@@ -13,7 +13,7 @@ import logger from "../../../utils/logger.js";
 import { describeError } from "../../../utils/describeError.js";
 import { notify } from "../../notification/service/notificationService.js";
 import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService.js";
-import { EMPTY_RECORD, availabilityOf, crewIdsOf, freeCrewsFor, loadJobOpportunity, present, rowFor, saveRecord, todayFor } from "./constructionService.js";
+import { EMPTY_RECORD, NO_PICKED_CREW_LEFT, availabilityOf, crewIdsOf, freeCrewsFor, loadJobOpportunity, pickedCrewsOf, present, rowFor, saveRecord, todayFor } from "./constructionService.js";
 import { recipientOf } from "./docShareService.js";
 
 const { BusinessUnit, ConstructionJob, CrewBooking, Opportunity, sequelize } = db;
@@ -99,6 +99,8 @@ export const changeCustomerDates = async (opportunityId, body = {}, actor) => {
         if (fresh.some((s) => s.date > addDays(today, MAX_AHEAD_DAYS))) throw httpError(400, "Pick a date within the next year");
         // The crew picked in step 1 is the one that has to be free (any crew of the unit until one is picked).
         const picked = crewIdsOf(record);
+        if (fresh.length && (await pickedCrewsOf(opportunity.businessUnitId, record, transaction)).noneLeft)
+            throw httpError(409, NO_PICKED_CREW_LEFT, [{ field: "slots", message: NO_PICKED_CREW_LEFT }]);
         const free = await freeCrewsFor(opportunity.businessUnitId, fresh, { ownJob: opportunity.id, crewIds: picked, transaction });
         const none = [...new Set(fresh.filter((_, i) => !free[i].length).map((s) => `${s.date} (${s.time})`))];
         if (none.length) {
@@ -128,6 +130,8 @@ const shareLink = async (opportunity, actor, send) => {
         const current = await rowFor(opportunity, { transaction, lock: true });
         const record = copyRecord(current);
         const task = record.tasks.customer_slots ?? {};
+        // The customer would be offered no days at all: say why to the office instead of sending an empty page.
+        if ((await pickedCrewsOf(opportunity.businessUnitId, record, transaction)).noneLeft) throw httpError(409, NO_PICKED_CREW_LEFT.replace("then record the dates", "then send the customer the link"));
         const before = send ? task.linkTo?.[send.via] : null;
         const renew = expired(task) || Boolean(before && before.toLowerCase() !== send.to.toLowerCase());
         salt = renew ? crypto.randomBytes(12).toString("hex") : task.linkSalt;

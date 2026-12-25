@@ -294,7 +294,15 @@ const applyResponse = async (opportunity, proposal, { decision, name, note, chan
         const accepted = exGstTotalOf(version ?? { grandTotal: proposal.grandTotal });
         // Invoices are cut from the price with GST, the pipeline counts it without.
         const incGst = Number(version?.grandTotal ?? proposal.grandTotal);
-        if (accepted !== null) await opportunity.update({ acceptedValue: accepted, ...(Number.isFinite(incGst) ? { acceptedValueIncGst: Math.round(incGst * 100) / 100 } : {}) });
+        // And the quote's GST rate goes with it: the GST each invoice starts with (0 for a no-GST quote).
+        const quote = version?.snapshot?.quote;
+        const gstRate = quote ? (quote.taxTreatment === "no_gst" ? 0 : Number(quote.gstRatePct ?? 10)) : null;
+        if (accepted !== null)
+            await opportunity.update({
+                acceptedValue: accepted,
+                ...(Number.isFinite(incGst) ? { acceptedValueIncGst: Math.round(incGst * 100) / 100 } : {}),
+                ...(Number.isFinite(gstRate) ? { acceptedGstRatePct: gstRate } : {}),
+            });
     }
 
     const who = channel === "customer" ? `${name || "The customer"} (online)` : `${actor?.name || "Sales"}, on the customer's behalf${name ? ` (${name})` : ""}`;

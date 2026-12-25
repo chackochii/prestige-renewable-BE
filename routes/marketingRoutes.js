@@ -29,7 +29,7 @@ const write = requirePermission("marketing.update");
 const unitInQuery = requireUnitAccess((req) => req.query.businessUnitId);
 const unitInBody = requireUnitAccess((req) => req.body?.businessUnitId);
 
-router.get("/campaigns", read, unitInQuery, list); // ?businessUnitId=&status=&platform=&search= → data: [campaign], counts, totals
+router.get("/campaigns", read, unitInQuery, list); // ?businessUnitId=&status=&platform=&search=&page=&pageSize= → data: [one page of campaigns], total, page, pageSize, counts, unapproved, totals
 // The lead form's campaign picker: anyone who captures or edits leads.
 router.get("/campaigns/options", requireAnyPermission("marketing.read", "leads.create", "leads.update"), unitInQuery, options); // → [{ id, name, platform, … }]
 router.get("/campaigns/:id", read, getOne); // → campaign + daily + leads

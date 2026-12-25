@@ -185,6 +185,8 @@ export default (sequelize, DataTypes) => {
             acceptedValue: { type: DataTypes.DECIMAL(14, 2), allowNull: false, defaultValue: 0 },
             // The same price with GST — what invoices are cut from (acceptedValue stays ex GST for the pipeline and commission).
             acceptedValueIncGst: { type: DataTypes.DECIMAL(14, 2), allowNull: false, defaultValue: 0 },
+            // The accepted quote's GST rate: 0 for a no-GST quote. Null on a job accepted before it was kept (read as 10%).
+            acceptedGstRatePct: { type: DataTypes.DECIMAL(5, 2), allowNull: true },
             feedback: { type: DataTypes.TEXT },
             notes: { type: DataTypes.TEXT },
 

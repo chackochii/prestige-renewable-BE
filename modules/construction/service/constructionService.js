@@ -113,6 +113,22 @@ export const crewIdsOf = (record) => {
 };
 
 /**
+ * Of the crews picked for the job, the ones that can still work it: active and in the job's unit. When crews were
+ * picked but none of them can (switched off, or moved to another unit), nothing is bookable until another crew is
+ * picked - `noneLeft` says so, so callers can say "pick another crew" instead of "not free".
+ */
+export const pickedCrewsOf = async (businessUnitId, record, transaction = null) => {
+    const ids = crewIdsOf(record);
+    if (!ids.length) return { ids, active: [], noneLeft: false };
+    const crews = await Crew.findAll({ where: { id: { [Op.in]: ids } }, attributes: ["id", "isActive", "businessUnitId"], transaction });
+    const active = crews.filter((c) => c.isActive && c.businessUnitId === businessUnitId).map((c) => c.id);
+    return { ids, active, noneLeft: active.length === 0 };
+};
+
+export const NO_PICKED_CREW_LEFT =
+    "None of the crews picked for this job can work any more (switched off, or moved to another business unit). Pick another crew in step 1 (Crew availability), then record the dates.";
+
+/**
  * For each slot { date, time? } → the active crews of the unit that can be booked then: the crew marked
  * itself free on that day (all day, or the half the slot needs) and no other job has taken that time.
  * A slot with no time (a day) counts a crew with any free half. Time held by `ownJob` counts as free.

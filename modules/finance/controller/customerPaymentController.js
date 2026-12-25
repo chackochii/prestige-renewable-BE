@@ -7,6 +7,10 @@ export const getAll = asyncHandler(async (req, res) => {
     successResponse(res, await payments.listPayments(req.query, req.user));
 });
 
+export const summary = asyncHandler(async (req, res) => {
+    successResponse(res, await payments.paymentSummary(req.query, req.user));
+});
+
 export const getOne = asyncHandler(async (req, res) => {
     successResponse(res, { data: await payments.getPayment(req.params.id, req.user) });
 });

@@ -7,17 +7,18 @@ import crypto from "node:crypto";
 import { Op } from "sequelize";
 import db from "../../../models/index.js";
 import { parseId } from "../../../utils/ids.js";
-import { pagingOf } from "../../../utils/pagination.js";
+import { idListOf, pagingOf } from "../../../utils/pagination.js";
 import { assertUnitAccess, canAccessUnit, unitScopeOf } from "../../../utils/unitScope.js";
 import { recordActivity, diff } from "../../activity/service/activityService.js";
 import { notify } from "../../notification/service/notificationService.js";
 import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService.js";
 import { assignedUserIds, customerLabel } from "../../opportunity/service/opportunityPeople.js";
 import { PAYMENT_STATUSES, RECEIPT_METHODS } from "../model/customerPayment.js";
+import { outstandingCondition, receiptsWaitingCondition, statusCondition, totalsFor } from "../paymentQuery.js";
 import { planStagesOf, syncPlan } from "./invoicePlanService.js";
 import { STAGE_KEY, calendarDate, checkedExtras, daysBetween, extraLinesOf, extrasTotal } from "./invoiceRules.js";
 import { httpError, isBlank, requiredText, optionalText, optionalLongText, money, oneOf, today, round2, userBrief } from "../../equipment/service/shared.js";
-import { contractIncGstOf } from "../contract.js";
+import { contractIncGstOf, gstRateOf } from "../contract.js";
 
 const { CustomerPayment, Opportunity, BusinessUnit, Project, User } = db;
 
@@ -27,7 +28,7 @@ const INCLUDE = [
     {
         model: Opportunity,
         as: "opportunity",
-        attributes: ["id", "number", "stage", "lifecycle", "businessUnitId", "customerLegalName", "customerTradingName", "acceptedValue", "acceptedValueIncGst", "customerEmail", "customerPhone", "salespersonId", "leadOwnerId", "estimatorId", "operationalCoordinatorId", "deliveryOwnerId"],
+        attributes: ["id", "number", "stage", "lifecycle", "businessUnitId", "customerLegalName", "customerTradingName", "acceptedValue", "acceptedValueIncGst", "acceptedGstRatePct", "customerEmail", "customerPhone", "salespersonId", "leadOwnerId", "estimatorId", "operationalCoordinatorId", "deliveryOwnerId"],
     },
     // timezone: a payment is due, overdue and received on the unit's calendar.
     { model: BusinessUnit, as: "businessUnit", attributes: ["id", "code", "name", "timezone"] },
@@ -58,7 +59,7 @@ export const presentPayment = (row) => {
         description: row.description,
         milestone: row.milestone ?? null,
         job: row.opportunity
-            ? { id: row.opportunity.id, number: row.opportunity.number, customer: customerLabel(row.opportunity), email: row.opportunity.customerEmail ?? null, phone: row.opportunity.customerPhone ?? null }
+            ? { id: row.opportunity.id, number: row.opportunity.number, customer: customerLabel(row.opportunity), email: row.opportunity.customerEmail ?? null, phone: row.opportunity.customerPhone ?? null, gstRatePct: gstRateOf(row.opportunity) }
             : { id: row.opportunityId },
         businessUnit: row.businessUnit ? { id: row.businessUnit.id, code: row.businessUnit.code, name: row.businessUnit.name } : { id: row.businessUnitId },
         project: row.project ? { id: row.project.id, code: row.project.code, status: row.project.status, paymentType: row.project.paymentType } : null,
@@ -90,9 +91,12 @@ const gstFigures = (amountEx, ratePct) => {
     return { amountEx: round2(amountEx), gstRatePct: ratePct, gstAmount: gst, amountInc: round2(amountEx + gst) };
 };
 
-/** amountEx (+ gstRatePct) or amountInc: either way the three figures come back consistent. */
-const amountsFrom = (payload, current = null) => {
-    let ratePct = Number(current?.gstRatePct ?? 10);
+/**
+ * amountEx (+ gstRatePct) or amountInc: either way the three figures come back consistent. The GST rate is the one
+ * sent, else the invoice's own, else `defaultRatePct` (a new invoice starts with the accepted quote's rate).
+ */
+const amountsFrom = (payload, current = null, defaultRatePct = 10) => {
+    let ratePct = Number(current?.gstRatePct ?? defaultRatePct);
     if (payload.gstRatePct !== undefined) {
         ratePct = Number(payload.gstRatePct);
         if (!Number.isFinite(ratePct) || ratePct < 0 || ratePct > 100) throw httpError(400, "gstRatePct must be between 0 and 100");
@@ -109,7 +113,12 @@ const amountsFrom = (payload, current = null) => {
         if (figures.amountInc > MAX_AMOUNT) throw httpError(400, "The invoice amount is too large. Check the figure.");
         return figures;
     }
-    if (current) return gstFigures(Number(current.amountEx), ratePct);
+    // Only the GST rate changed: the customer still pays the same total (invoices are GST-inclusive), split again.
+    if (current) {
+        const inc = round2(current.amountInc);
+        const ex = round2(inc / (1 + ratePct / 100));
+        return { amountEx: ex, gstRatePct: ratePct, gstAmount: round2(inc - ex), amountInc: inc };
+    }
     throw httpError(400, "amountEx (ex GST) or amountInc (inc GST) is required");
 };
 
@@ -147,8 +156,8 @@ export const totalsOf = (rows) =>
         { owedEx: 0, gst: 0, owedInc: 0, received: 0, balance: 0, overdue: 0, overdueCount: 0 }
     );
 
-/** ?businessUnitId=&opportunityId=&projectId=&status=&outstanding=1&search=&page=&pageSize= → rows + totals over every match. */
-export const listPayments = async (query = {}, actor) => {
+/** The unit / job / project a list is read within: the part of the filters that does not depend on the search or the status. */
+const scopeOf = (query, actor) => {
     const where = {};
     const scope = unitScopeOf(actor);
     if (!isBlank(query.businessUnitId)) {
@@ -157,26 +166,58 @@ export const listPayments = async (query = {}, actor) => {
         where.businessUnitId = unitId;
     } else if (scope) where.businessUnitId = { [Op.in]: scope };
     if (!isBlank(query.opportunityId)) where.opportunityId = parseId(query.opportunityId, "opportunityId");
+    const jobIds = idListOf(query.opportunityIds);
+    if (jobIds.length) where.opportunityId = { [Op.in]: jobIds };
     if (!isBlank(query.projectId)) where.projectId = parseId(query.projectId, "projectId");
+    return where;
+};
+
+/**
+ * One page of the invoices, newest or by due date, with the figures over every match.
+ *
+ * ?businessUnitId=&opportunityId=&opportunityIds=1,2,3&projectId=&status=&outstanding=1
+ * &receipts=waiting&search=&sort=due|newest&page=&pageSize=
+ *   → { data: [one page], total, page, pageSize, totals }
+ *
+ * The filters, the count, the totals and the page are all done by the database (see
+ * paymentQuery.js): nothing here reads the unit's whole history into memory.
+ */
+export const listPayments = async (query = {}, actor) => {
+    const scoped = scopeOf(query, actor);
+    const conditions = [];
     if (query.search) {
         const term = `%${String(query.search).trim().slice(0, 100)}%`;
-        where[Op.or] = [
-            { description: { [Op.iLike]: term } },
-            { invoiceNumber: { [Op.iLike]: term } },
-            { "$opportunity.number$": { [Op.iLike]: term } },
-            { "$opportunity.customer_legal_name$": { [Op.iLike]: term } },
-        ];
+        conditions.push({
+            [Op.or]: [
+                { description: { [Op.iLike]: term } },
+                { invoiceNumber: { [Op.iLike]: term } },
+                { "$opportunity.number$": { [Op.iLike]: term } },
+                { "$opportunity.customer_legal_name$": { [Op.iLike]: term } },
+                { "$opportunity.customer_trading_name$": { [Op.iLike]: term } },
+            ],
+        });
     }
-    // The status is derived, so it is filtered after the read; the page is cut from the filtered set.
-    const rows = await CustomerPayment.findAll({ where, include: INCLUDE, order: [["dueAt", "ASC"], ["id", "ASC"]], subQuery: false });
-    let data = rows.map(presentPayment);
-    if (query.status) {
-        const wanted = oneOf(query.status, PAYMENT_STATUSES, "status");
-        data = data.filter((p) => p.status === wanted);
-    }
-    if (query.outstanding === "1" || query.outstanding === "true") data = data.filter((p) => p.balance > 0);
+    if (query.status) conditions.push(statusCondition(oneOf(query.status, PAYMENT_STATUSES, "status")));
+    if (query.outstanding === "1" || query.outstanding === "true") conditions.push(outstandingCondition());
+    if (query.receipts === "waiting") conditions.push(receiptsWaitingCondition());
+    const where = conditions.length ? { ...scoped, [Op.and]: conditions } : scoped;
+
     const paging = pagingOf(query, { defaultSize: 12, maxSize: 200 });
-    return { data: data.slice(paging.offset, paging.offset + paging.limit), total: data.length, page: paging.page, pageSize: paging.pageSize, totals: totalsOf(data) };
+    const order = query.sort === "newest" ? [["id", "DESC"]] : [["dueAt", "ASC"], ["id", "ASC"]];
+    const [rows, { totals, count }] = await Promise.all([
+        CustomerPayment.findAll({ where, include: INCLUDE, order, limit: paging.limit, offset: paging.offset, subQuery: false }),
+        totalsFor(where),
+    ]);
+    return { data: rows.map(presentPayment), total: count, page: paging.page, pageSize: paging.pageSize, totals };
+};
+
+/**
+ * The stat cards of the Invoicing page: the figures over every invoice of the unit (or job), whatever
+ * the page is showing — what was invoiced, received, is outstanding and overdue, and how many receipts wait.
+ */
+export const paymentSummary = async (query = {}, actor) => {
+    const { totals, receiptsWaiting, count } = await totalsFor(scopeOf(query, actor));
+    return { data: { totals, invoices: count, receiptsWaiting } };
 };
 
 export const getPayment = async (id, actor) => presentPayment(await refreshStatus(await loadPayment(id, actor)));
@@ -226,13 +267,29 @@ const assertBase = (amountInc, extras) => {
     if (base === 0 && !(extras > 0)) throw httpError(400, "The invoice itself must be more than $0");
 };
 
-/** The live invoices of the job, with this one at `amountInc` less `extras`, cannot come to more than the accepted value. */
-const assertWithinContract = async ({ job, amountInc, extras, exceptId = null, transaction }) => {
-    const contract = contractIncGstOf(job);
+/** What the job's other live invoices bill of the accepted price (their extras left out). */
+const billedBaseOf = async ({ job, exceptId = null, transaction }) => {
     const where = { opportunityId: job.id, status: { [Op.ne]: "cancelled" } };
     if (exceptId) where.id = { [Op.ne]: exceptId };
     const others = await CustomerPayment.findAll({ where, attributes: ["id", "amountInc", "notes"], transaction });
-    const billed = round2(others.reduce((sum, p) => sum + Number(p.amountInc) - extrasTotal(p.notes), 0));
+    return round2(others.reduce((sum, p) => sum + Number(p.amountInc) - extrasTotal(p.notes), 0));
+};
+
+/**
+ * An invoice for the extras alone ($0 of the accepted price) only once the other invoices bill the whole price:
+ * raised earlier, it would take a stage of the plan at 0% and leave the rest of the price with nowhere to go.
+ */
+const assertExtrasOnlyAllowed = async ({ job, exceptId = null, transaction }) => {
+    const contract = contractIncGstOf(job);
+    const billed = await billedBaseOf({ job, exceptId, transaction });
+    if (round2(contract - billed) > 0.02)
+        throw httpError(409, `An invoice for the extras alone can only be raised once the whole accepted price (${fmt(contract)}) is invoiced. ${fmt(round2(contract - billed))} is still to invoice: put the extras on the invoice for the rest of the price.`);
+};
+
+/** The live invoices of the job, with this one at `amountInc` less `extras`, cannot come to more than the accepted value. */
+const assertWithinContract = async ({ job, amountInc, extras, exceptId = null, transaction }) => {
+    const contract = contractIncGstOf(job);
+    const billed = await billedBaseOf({ job, exceptId, transaction });
     const base = round2(amountInc - extras);
     if (round2(billed + base) > contract + 0.01)
         throw httpError(409, `That would invoice ${fmt(round2(billed + base))} of the ${fmt(contract)} accepted price (GST included). Only ${fmt(Math.max(0, round2(contract - billed)))} is left to invoice.`);
@@ -274,7 +331,7 @@ export const createPayment = async (payload = {}, actor, ctx) => {
     const fields = {
         description: requiredText(payload.description, "description", 255),
         milestone: stageKey(payload.milestone),
-        ...amountsFrom(payload),
+        ...amountsFrom(payload, null, gstRateOf(opportunity)),
         dueAt: dueDate(payload.dueAt, unit),
         invoiceNumber: optionalText(payload.invoiceNumber, "invoiceNumber", 60),
         notes: optionalLongText(payload.notes, "notes", 5000),
@@ -284,6 +341,7 @@ export const createPayment = async (payload = {}, actor, ctx) => {
     const row = await withJobLock(opportunity.id, async (job, transaction) => {
         assertBillable(job);
         await assertWithinContract({ job, amountInc: fields.amountInc, extras, transaction });
+        if (round2(fields.amountInc - extras) === 0) await assertExtrasOnlyAllowed({ job, transaction });
         await assertStageFree({ job, milestone: fields.milestone, transaction });
         await assertNumberFree({ businessUnitId: job.businessUnitId, invoiceNumber: fields.invoiceNumber, transaction });
         return CustomerPayment.create(
@@ -340,6 +398,8 @@ export const updatePayment = async (id, payload = {}, actor, ctx) => {
     await withJobLock(row.opportunityId, async (job, transaction) => {
         if (reinstating) assertBillable(job);
         if (stays && (reinstating || growing)) await assertWithinContract({ job, amountInc, extras, exceptId: row.id, transaction });
+        if (stays && round2(amountInc - extras) === 0 && (reinstating || restaged || updates.amountInc !== undefined || updates.notes !== undefined))
+            await assertExtrasOnlyAllowed({ job, exceptId: row.id, transaction });
         if (stays && (reinstating || restaged)) await assertStageFree({ job, milestone: updates.milestone !== undefined ? updates.milestone : row.milestone, exceptId: row.id, transaction });
         if (renumbered) await assertNumberFree({ businessUnitId: row.businessUnitId, invoiceNumber: updates.invoiceNumber, exceptId: row.id, transaction });
         await row.update(updates, { transaction });
@@ -445,10 +505,7 @@ export const deletePayment = async (id, actor, ctx) => {
 };
 
 /** The unit's position for the dashboard. */
-export const paymentStats = async (businessUnitId) => {
-    const rows = await CustomerPayment.findAll({ where: { businessUnitId }, include: INCLUDE });
-    return totalsOf(rows.map(presentPayment));
-};
+export const paymentStats = async (businessUnitId) => (await totalsFor({ businessUnitId })).totals;
 
 /** Daily (SLA watcher): the job's people and finance hear once per payment per day while it is overdue. */
 export const runCustomerPaymentOverdueCheck = async () => {

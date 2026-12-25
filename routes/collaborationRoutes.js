@@ -45,7 +45,7 @@ router.get(
 
 router.use(tokenValidator);
 
-router.get("/requests", read, getAll); // ?businessUnitId=&scope=assigned|raised|all&kind=&department=&status=&overdue=&page=&pageSize=
+router.get("/requests", read, getAll); // ?businessUnitId=&scope=assigned|raised|all&kind=&department=&status=&open=1&overdue=&sort=attention&counts=1&page=&pageSize=
 router.get("/requests/:id", read, getOne);
 router.get("/requests/:id/history", read, getHistory);
 

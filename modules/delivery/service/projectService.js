@@ -18,6 +18,7 @@ import { customerLabel } from "../../opportunity/service/opportunityPeople.js";
 import { presentDocument } from "../../opportunity/service/leadAttachmentService.js";
 import { STAGE_LABELS } from "../../opportunity/service/stageAccess.js";
 import { presentJob } from "./jobScheduleService.js";
+import { jobNumberPrefix } from "../jobNumber.js";
 import { PROJECT_STATUSES, PAYMENT_TYPES, INSTALLATION_STATUSES, PROCUREMENT_STATUSES } from "../model/project.js";
 import { httpError, isBlank, optionalLongText, oneOf, dateOnly, wholeNumber, nextCode, round2, userBrief } from "../../equipment/service/shared.js";
 import { purchaseOrdersForJobs } from "../../inventory/service/jobStockService.js";
@@ -220,7 +221,7 @@ export const getProjectForOpportunity = async (opportunityId, actor) => {
 // ---- Writes ---------------------------------------------------------------
 
 const nextProjectCode = async (unit, transaction) => {
-    const prefix = `${unit.code}-PRJ-${unitYear2(unit)}-`; // the year where the unit is
+    const prefix = jobNumberPrefix(unit.code, unitYear2(unit)); // <unit code>-J-<year where the unit is>-
     const existing = await Project.findAll({ where: { code: { [Op.like]: `${prefix}%` } }, attributes: ["code"], transaction, raw: true });
     return nextCode(prefix, existing.map((r) => r.code), 4);
 };

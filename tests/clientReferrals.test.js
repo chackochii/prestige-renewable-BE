@@ -8,7 +8,7 @@ const opportunities = new Map([
     [1, job(1)],
     [2, job(2, { customerLegalName: "Ryan Cafe Pty Ltd", customerFirstName: "Sam", customerLastName: "Ryan" })],
 ]);
-const jobNumbers = new Map([[1, "SYD-PRJ-26-0001"]]);
+const jobNumbers = new Map([[1, "SYD-J-26-0001"]]);
 const rows = [
     {
         opportunityId: 1,
@@ -36,7 +36,7 @@ test("each person carries the client who named them", () => {
     const [noah, liam] = clientReferralsFrom(rows, opportunities, jobNumbers);
     assert.equal(liam.client.name, "Mei Ryan");
     assert.equal(liam.client.number, "SYD-26-0001");
-    assert.equal(liam.client.jobNumber, "SYD-PRJ-26-0001");
+    assert.equal(liam.client.jobNumber, "SYD-J-26-0001");
     assert.equal(liam.client.opportunityId, 1);
     assert.equal(liam.client.site, "Seven Hills NSW");
     assert.equal(liam.client.phone, "0400 111 222");

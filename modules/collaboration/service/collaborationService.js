@@ -23,6 +23,7 @@ import crypto from "node:crypto";
 import { Op } from "sequelize";
 import db from "../../../models/index.js";
 import { parseId } from "../../../utils/ids.js";
+import { pagingOf } from "../../../utils/pagination.js";
 import storage from "../../../utils/storage.js";
 import { signDownloadToken } from "../../../utils/jwt.js";
 import { notify } from "../../notification/service/notificationService.js";
@@ -50,6 +51,7 @@ import {
 import { cleanChecklistKeys, cleanRequestedFields, presentSiteVisit, siteAddressOf } from "./siteVisitShape.js";
 
 const {
+    sequelize,
     CollaborationRequest,
     CollaborationProgress,
     CollaborationAttachment,
@@ -273,6 +275,25 @@ export const requestLabel = (request) => `${KIND_PREFIX[request.kind] || "REQ"}-
 
 // ---- Reads ------------------------------------------------------------------
 
+/** Statuses that end a request of any kind: accepted (information, assignment), approved or rejected (approval), cancelled. */
+const CLOSED_STATUSES = ["accepted", "approved", "rejected", "cancelled"];
+
+/** Overdue first, then Required / urgent, preferred / high, medium, the rest (the old and the new priority scales together). */
+const ATTENTION_ORDER_SQL = `(CASE WHEN "CollaborationRequest"."due_at" < now() THEN 0 ELSE 1 END) * 10 + (CASE "CollaborationRequest"."priority" WHEN 'required' THEN 0 WHEN 'urgent' THEN 0 WHEN 'preferred' THEN 1 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END)`;
+
+/** How many requests in the scope are still open, and how many of those are past their due date. */
+const requestCounts = async (where) => {
+    const [row] = await CollaborationRequest.findAll({
+        where,
+        raw: true,
+        attributes: [
+            [sequelize.literal(`COUNT(*) FILTER (WHERE "CollaborationRequest"."status" NOT IN ('accepted', 'approved', 'rejected', 'cancelled'))`), "open"],
+            [sequelize.literal(`COUNT(*) FILTER (WHERE "CollaborationRequest"."status" NOT IN ('accepted', 'approved', 'rejected', 'cancelled') AND "CollaborationRequest"."due_at" < now())`), "overdue"],
+        ],
+    });
+    return { open: Number(row?.open) || 0, overdue: Number(row?.overdue) || 0 };
+};
+
 /**
  * params: { businessUnitId, scope: assigned | raised | all, kind, department,
  *           status, opportunityId, overdue, page, pageSize }
@@ -299,19 +320,31 @@ export const listRequests = async (user, params = {}) => {
     if (params.opportunityId) where.opportunityId = parseId(params.opportunityId, "opportunityId");
     if (params.overdue === "true" || params.overdue === true) where.dueAt = { [Op.lt]: new Date() };
 
-    const pageSize = Math.min(Math.max(Number(params.pageSize) || 50, 1), 200);
-    const page = Math.max(Number(params.page) || 1, 1);
+    // The counts behind the stat cards are over the whole scope, not the filters below.
+    const scopeWhere = { ...where };
+    // open=1: still being worked on. These statuses end a request, whatever its kind
+    // (information and assignment close as accepted, approvals as approved or rejected).
+    if (params.open === "1" || params.open === "true") where.status = { [Op.notIn]: CLOSED_STATUSES };
 
-    const { rows, count } = await CollaborationRequest.findAndCountAll({
-        where,
-        include: requestInclude(),
-        order: [["createdAt", "DESC"], ["id", "DESC"]],
-        limit: pageSize,
-        offset: (page - 1) * pageSize,
-        distinct: true,
-    });
+    const paging = pagingOf(params, { defaultSize: 50, maxSize: 200 });
+    // sort=attention: what is past its due date first, then the most important, newest last. Otherwise newest first.
+    const order =
+        params.sort === "attention"
+            ? [[sequelize.literal(ATTENTION_ORDER_SQL), "ASC"], ["createdAt", "DESC"], ["id", "DESC"]]
+            : [["createdAt", "DESC"], ["id", "DESC"]];
 
-    return { rows: rows.map((row) => presentRequest(row, user)), total: count, page, pageSize };
+    // The page is picked first, from the table alone (its order is SQL over the request's own columns); the
+    // people, progress and files of just those rows are read afterwards.
+    const [{ rows: picked, count }, counts] = await Promise.all([
+        CollaborationRequest.findAndCountAll({ where, attributes: ["id"], order, limit: paging.limit, offset: paging.offset }),
+        params.counts === "1" || params.counts === "true" ? requestCounts(scopeWhere) : null,
+    ]);
+    const ids = picked.map((row) => row.id);
+    const found = ids.length ? await CollaborationRequest.findAll({ where: { id: { [Op.in]: ids } }, include: requestInclude() }) : [];
+    const byId = new Map(found.map((row) => [row.id, row]));
+    const rows = ids.map((id) => byId.get(id)).filter(Boolean);
+
+    return { rows: rows.map((row) => presentRequest(row, user)), total: count, page: paging.page, pageSize: paging.pageSize, ...(counts ? { counts } : {}) };
 };
 
 /** Everything raised against one job, for its stage panels. */

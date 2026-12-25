@@ -6,9 +6,9 @@ import { successResponse, errorResponse } from "../../../utils/apiResponse.js";
 import { INLINE_MIME } from "../../opportunity/service/leadAttachmentService.js";
 
 export const getAll = asyncHandler(async (req, res) => {
-    const { rows, total, page, pageSize } = await service.listRequests(req.user, req.query);
+    const { rows, ...paging } = await service.listRequests(req.user, req.query);
 
-    successResponse(res, { data: rows, total, page, pageSize });
+    successResponse(res, { data: rows, ...paging });
 });
 
 export const getOne = asyncHandler(async (req, res) => {

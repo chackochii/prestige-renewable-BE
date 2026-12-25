@@ -17,7 +17,7 @@ import { canAccessUnit } from "../../../utils/unitScope.js";
 import { oneLine } from "../../../utils/text.js";
 import { httpError, isBlank, round2 } from "../../equipment/service/shared.js";
 import { STAGE_KEY as KEY, extrasTotal } from "./invoiceRules.js";
-import { contractIncGstOf } from "../contract.js";
+import { contractIncGstOf, gstRateOf } from "../contract.js";
 
 const { InvoicePlan, CustomerPayment, Opportunity, BusinessUnit } = db;
 
@@ -162,7 +162,7 @@ export const planProblem = (submitted, balanced, keepKey = null) => {
 // ---- Loading ----------------------------------------------------------------------------
 
 const loadJob = async (id, actor) => {
-    const opportunity = await Opportunity.findByPk(parseId(id, "opportunityId"), { attributes: ["id", "number", "businessUnitId", "acceptedValue", "acceptedValueIncGst"] });
+    const opportunity = await Opportunity.findByPk(parseId(id, "opportunityId"), { attributes: ["id", "number", "businessUnitId", "acceptedValue", "acceptedValueIncGst", "acceptedGstRatePct"] });
     if (!opportunity || !canAccessUnit(actor, opportunity.businessUnitId)) throw httpError(404, "Opportunity not found");
     return opportunity;
 };
@@ -179,6 +179,7 @@ const situation = async (opportunity) => {
 const present = (opportunity, saved, balanced) => ({
     opportunityId: opportunity.id,
     contract: contractIncGstOf(opportunity),
+    gstRatePct: gstRateOf(opportunity), // the GST a new invoice starts with: the accepted quote's rate
     saved,
     stages: balanced.stages,
     raisedPercent: balanced.raisedPercent,
@@ -228,7 +229,7 @@ export const savePlan = async (id, payload = {}, actor) => {
  */
 export const syncPlan = async (opportunityId, actor = null) => {
     try {
-        const opportunity = await Opportunity.findByPk(opportunityId, { attributes: ["id", "number", "businessUnitId", "acceptedValue", "acceptedValueIncGst"] });
+        const opportunity = await Opportunity.findByPk(opportunityId, { attributes: ["id", "number", "businessUnitId", "acceptedValue", "acceptedValueIncGst", "acceptedGstRatePct"] });
         if (!opportunity) return null;
         const { stages, payments } = await situation(opportunity);
         const balanced = balanceStages(stages, payments, contractIncGstOf(opportunity));

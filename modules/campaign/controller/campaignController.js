@@ -15,8 +15,8 @@ import {
 import { syncGoogleAdsForUnit } from "../service/campaignSyncService.js";
 
 export const list = asyncHandler(async (req, res) => {
-    const { items, counts, totals } = await listCampaigns(req.query, req.user);
-    successResponse(res, { data: items, counts, totals });
+    const { items, ...rest } = await listCampaigns(req.query, req.user);
+    successResponse(res, { data: items, ...rest });
 });
 
 export const options = asyncHandler(async (req, res) => {

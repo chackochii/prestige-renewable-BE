@@ -19,7 +19,7 @@ import { SERVICE_REQUIREMENTS, serviceRequirementKeys } from "../model/opportuni
 import { APPROVALS_STAGE, assertApprovalKeys, enterApprovals, installedSystemSummary, sanitizeRequiredApprovals, sendToProcurement } from "./approvalsService.js";
 import { completeOpenRequote, presentRequote, REQUOTE_INCLUDE } from "./requoteService.js";
 import { advancePermissionFor, isStageNumber, LAST_STAGE, readableStages, RETIRED_STAGES, STAGE_LABELS, viewPermissionFor } from "./stageAccess.js";
-import { pagingOf } from "../../../utils/pagination.js";
+import { idListOf, pagingOf } from "../../../utils/pagination.js";
 import { unitYear2 } from "../../../utils/unitTime.js";
 import logger from "../../../utils/logger.js";
 import { assertMayChangeSalesperson, duplicateMode, findDuplicateLeads, recordAssignment } from "./leadAssignmentService.js";
@@ -257,7 +257,7 @@ const nextNumber = async (unit, transaction) => {
 };
 
 /**
- * The job number of each signed job: its project code (SYD-PRJ-26-0002), opened
+ * The job number of each signed job: its project code (SYD-J-26-0002), opened
  * the moment the customer accepts the proposal. A lead has none yet, so it is
  * simply absent from the map. The lead number (SYD-26-0003) stays on the record.
  */
@@ -296,18 +296,19 @@ export const searchCondition = (search) => {
 /**
  * The pipeline card's status (prestige-fe helpers/jobStatus.js) as SQL, so the
  * Pipeline's status filter covers every job and not just the page on screen.
- * One status per job, in the card's order of precedence: blocked, re-quote,
- * new, variation, otherwise none. COALESCE keeps every test true or false, so
+ * One status per job, in the card's order of precedence: closed (finished, kept
+ * on the Jobs Board for tracking), blocked, re-quote, new, variation, otherwise none. COALESCE keeps every test true or false, so
  * NOT (…) never meets a NULL. A referrer-sourced job has no status of its own
  * (the card dropped "Referral", Dec 2026), so it counts as none.
  */
 const STATUS_TESTS = {
+    closed: "COALESCE(lifecycle = 'Closed', FALSE)",
     blocked: "COALESCE(stage = 2 AND ((estimation_pre_site_inspection_required IS TRUE AND estimation_site_visit_completed IS NOT TRUE) OR estimation_client_info_needed IS TRUE), FALSE)",
     requote: "COALESCE(stage = 2 AND requote_requested_at IS NOT NULL, FALSE)",
     new: "COALESCE(stage = 1 AND salesperson_id IS NULL, FALSE)",
     variation: "COALESCE(variation_pending IS TRUE, FALSE)",
 };
-const STATUS_ORDER = ["blocked", "requote", "new", "variation"];
+const STATUS_ORDER = ["closed", "blocked", "requote", "new", "variation"];
 export const JOB_STATUSES = [...STATUS_ORDER, "none"];
 
 const statusCondition = (status) => {
@@ -376,15 +377,17 @@ const totalsFor = async (where) => {
  * (most recently created at the top, so a new lead is always on page 1).
  * Filters, all optional: stage, minStage / maxStage (inclusive — the Lead
  * Board is 1–3, up to the proposal; the Jobs Board is 5 on, every job the
- * customer has accepted), lifecycle, qualification, ownerId,
+ * customer has accepted), lifecycle (one value, or a comma list such as
+ * Active,Closed — the Jobs Board keeps finished jobs on it for tracking), qualification, ownerId,
  * authorId (who captured it), status (the pipeline card's), hasBill (1 = an
  * electricity bill is uploaded, 0 = none), hasQuote (1 = a quote has been
- * started, 0 = none), referred (1 = brought in by a registered referrer), search.
+ * started, 0 = none), referred (1 = brought in by a registered referrer), billable (1 = not lost,
+ * with an accepted value), ids (a comma list: only those records), search.
  * sort=stage puts the furthest-on stage first.
  * totals=1 adds the Quotes page's figures across every matching record.
  */
 export const listOpportunities = async (query = {}, actor = null) => {
-    const { businessUnitId, stage, minStage, maxStage, lifecycle, qualification, ownerId, authorId, status, hasBill, hasQuote, referred, sort, search } = query;
+    const { businessUnitId, stage, minStage, maxStage, lifecycle, qualification, ownerId, authorId, status, hasBill, hasQuote, referred, billable, ids, sort, search } = query;
     const where = { businessUnitId: parseId(businessUnitId, "business unit id") };
 
     // A stage somebody cannot read must not reach them as a record, a count or
@@ -401,7 +404,11 @@ export const listOpportunities = async (query = {}, actor = null) => {
         // An empty list would match everything, so fall back to an id no stage has.
         where.stage = { [Op.in]: allowed.length ? allowed : [0] };
     }
-    if (lifecycle) where.lifecycle = lifecycle;
+    if (lifecycle) {
+        const lifecycles = String(lifecycle).split(",").map((value) => value.trim()).filter(Boolean);
+        if (lifecycles.length === 1) where.lifecycle = lifecycles[0];
+        else if (lifecycles.length > 1) where.lifecycle = { [Op.in]: lifecycles };
+    }
     if (qualification) where.qualification = qualification;
 
     // Search and owner each need their own OR, so they are combined under AND
@@ -420,13 +427,23 @@ export const listOpportunities = async (query = {}, actor = null) => {
     if (hasBill !== undefined && hasBill !== null && hasBill !== "") conditions.push(billCondition(hasBill));
     if (hasQuote !== undefined && hasQuote !== null && hasQuote !== "") conditions.push(quoteCondition(hasQuote));
     if (referred === "1") conditions.push({ referrerId: { [Op.ne]: null } });
+    // Jobs that can be invoiced: not lost, with an accepted value (the Invoicing page's list).
+    if (billable === "1" || billable === "true") conditions.push({ lifecycle: { [Op.ne]: "Lost" }, acceptedValue: { [Op.gt]: 0 } });
+    // Named records only: the ids a page already knows it needs (at most 200).
+    if (ids !== undefined && ids !== null && ids !== "") {
+        const wanted = idListOf(ids);
+        conditions.push({ id: { [Op.in]: wanted.length ? wanted : [0] } });
+    }
     const matching = searchCondition(search);
     if (matching) conditions.push({ [Op.or]: [matching, jobNumberSearch(search)] });
     // The board's owner filter: whoever is carrying the record, which is the
-    // salesperson once one is assigned and the capturer before that.
+    // salesperson once one is assigned and the capturer before that — the
+    // person the board's Owner column shows. (It used to match the capturer
+    // too, so a lead handed to another salesperson still came up under the
+    // person who typed it in, with someone else in the Owner column.)
     if (ownerId) {
         const owner = parseId(ownerId, "ownerId");
-        conditions.push({ [Op.or]: [{ salespersonId: owner }, { leadOwnerId: owner }] });
+        conditions.push({ [Op.or]: [{ salespersonId: owner }, { salespersonId: null, leadOwnerId: owner }] });
     }
     // Who captured it: the record keeps that as the lead owner (helpers/jobStatus.js createdById).
     if (authorId) conditions.push({ leadOwnerId: parseId(authorId, "authorId") });

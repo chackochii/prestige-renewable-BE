@@ -15,7 +15,8 @@ const clientName = (opportunity) =>
  */
 export const clientReferralsFrom = (rows, opportunities, jobNumbers = new Map()) => {
     const out = [];
-    for (const { opportunityId, response } of rows) {
+    // `first`: where in the job's list its first person here stands, when the rows hold only some of them (a page).
+    for (const { opportunityId, response, first = 0 } of rows) {
         const opportunity = opportunities.get(opportunityId);
         if (!opportunity || !response) continue;
         const client = {
@@ -29,7 +30,7 @@ export const clientReferralsFrom = (rows, opportunities, jobNumbers = new Map())
         };
         (response.referrals ?? []).forEach((r, index) =>
             out.push({
-                id: `${opportunityId}-${index}`,
+                id: `${opportunityId}-${first + index}`,
                 name: r.name,
                 phone: r.phone || null,
                 email: r.email || null,
