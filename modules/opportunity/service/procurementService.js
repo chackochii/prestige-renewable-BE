@@ -27,6 +27,7 @@ import { oneLine } from "../../../utils/text.js";
 import { notify } from "../../notification/service/notificationService.js";
 import { OPERATIONS_COORDINATOR_ROLE, recordSystemEvent } from "./leadWorkflowService.js";
 import { customerLabel } from "./opportunityPeople.js";
+import { isBareUpload, snapshotItems } from "../quoteSnapshot.js";
 import { searchCondition } from "./opportunityService.js";
 import { readableStages } from "./stageAccess.js";
 import { acceptedProposalsFor, siteOf } from "./approvalsService.js";
@@ -62,8 +63,7 @@ const productIdOf = (item) => (/^product:(\d+)$/.test(String(item?.itemKey ?? ""
 export const unstockedProductIds = async (snapshots) => {
     const ids = new Set();
     for (const snapshot of snapshots) {
-        const items = Array.isArray(snapshot?.quote?.items) ? snapshot.quote.items : Array.isArray(snapshot?.items) ? snapshot.items : [];
-        for (const item of items) if (productIdOf(item)) ids.add(productIdOf(item));
+        for (const item of snapshotItems(snapshot)) if (productIdOf(item)) ids.add(productIdOf(item));
     }
     if (!ids.size) return new Set();
     const rows = await db.Equipment.findAll({ where: { id: { [Op.in]: [...ids] } }, include: [{ model: db.EquipmentCategory, as: "category", attributes: ["kind"], where: { kind: { [Op.in]: ["service"] } }, required: true }], attributes: ["id"] });
@@ -72,7 +72,7 @@ export const unstockedProductIds = async (snapshots) => {
 
 /** The accepted quote's items as materials-list lines: what was quoted is what the site needs until the coordinator says otherwise. */
 export const linesFromSnapshot = (snapshot, unstocked = new Set()) => {
-    const items = Array.isArray(snapshot?.quote?.items) ? snapshot.quote.items : Array.isArray(snapshot?.items) ? snapshot.items : [];
+    const items = snapshotItems(snapshot);
     const seen = new Map();
     return items.slice(0, MAX_LINES).map((item, index) => {
         const base = (oneLine(item?.itemKey || item?.itemName, 60) || `line_${index + 1}`).replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || `line_${index + 1}`;
@@ -97,6 +97,43 @@ export const linesFromSnapshot = (snapshot, unstocked = new Set()) => {
     });
 };
 
+/**
+ * The products on each job's draft quote: Map(opportunityId → quote lines). The
+ * fallback for an accepted quote that was uploaded as a PDF without products
+ * kept with it (saved before they were kept) — the draft is where the
+ * estimator listed what the job needs.
+ */
+const draftItemsFor = async (opportunityIds) => {
+    const quotes = await db.Quote.findAll({ where: { opportunityId: { [Op.in]: opportunityIds } }, attributes: ["id", "opportunityId"], order: [["id", "ASC"]] });
+    const quoteOf = new Map();
+    for (const quote of quotes) if (!quoteOf.has(quote.opportunityId)) quoteOf.set(quote.opportunityId, quote.id);
+    const items = quoteOf.size
+        ? await db.QuoteItem.findAll({ where: { quoteId: { [Op.in]: [...quoteOf.values()] } }, order: [["sortOrder", "ASC"], ["id", "ASC"]] })
+        : [];
+    const byOpportunity = new Map();
+    for (const [opportunityId, quoteId] of quoteOf) byOpportunity.set(opportunityId, items.filter((item) => item.quoteId === quoteId).map((item) => item.get({ plain: true })));
+    return byOpportunity;
+};
+
+/**
+ * The accepted proposal of each job and the quote snapshot to build its materials
+ * list from: the accepted version's, or — for an uploaded PDF that carries no
+ * products — the job's draft quote products, so the list is never empty only
+ * because the quote was a file.
+ */
+const quotedSnapshotsFor = async (opportunityIds) => {
+    const accepted = await acceptedProposalsFor(opportunityIds);
+    const bare = opportunityIds.filter((id) => isBareUpload(accepted.get(id)?.quoteVersion?.snapshot));
+    const drafts = bare.length ? await draftItemsFor(bare) : new Map();
+    const snapshots = new Map(
+        opportunityIds.map((id) => {
+            const snapshot = accepted.get(id)?.quoteVersion?.snapshot;
+            return [id, drafts.get(id)?.length ? { ...snapshot, materials: drafts.get(id) } : snapshot];
+        }),
+    );
+    return { accepted, snapshots };
+};
+
 const loadOpportunity = async (id) => {
     const opportunity = await Opportunity.findByPk(parseId(id, "opportunity id"));
     if (!opportunity) throw httpError(404, "Opportunity not found");
@@ -107,15 +144,22 @@ const loadOpportunity = async (id) => {
 const ensureJob = async (opportunity, actor = null) => {
     const existing = await ProcurementJob.findOne({ where: { opportunityId: opportunity.id } });
     if (existing) return existing;
-    const accepted = (await acceptedProposalsFor([opportunity.id])).get(opportunity.id) ?? null;
+    const quoted = await quotedSnapshotsFor([opportunity.id]);
+    const accepted = quoted.accepted.get(opportunity.id) ?? null;
+    const snapshot = quoted.snapshots.get(opportunity.id);
     const row = await ProcurementJob.create({
         opportunityId: opportunity.id,
-        boq: linesFromSnapshot(accepted?.quoteVersion?.snapshot, await unstockedProductIds([accepted?.quoteVersion?.snapshot])),
+        boq: linesFromSnapshot(snapshot, await unstockedProductIds([snapshot])),
         enteredAt: opportunity.stage === PROCUREMENT_STAGE ? opportunity.slaStartedAt ?? new Date() : new Date(),
     });
     await recordSystemEvent(
         opportunity,
-        `Entered Product Allocation — ${linesOf(row).length} line${linesOf(row).length === 1 ? "" : "s"} from ${accepted ? `the accepted ${accepted.quoteVersion?.quoteNumber || "quote"} v${accepted.quoteVersion?.version ?? ""}`.trim() : "no accepted quote — add the lines by hand"}`,
+        `Entered Product Allocation — ${linesOf(row).length} line${linesOf(row).length === 1 ? "" : "s"} from ${
+            accepted
+                ? `the accepted ${accepted.quoteVersion?.quoteNumber || "quote"} v${accepted.quoteVersion?.version ?? ""}`.trim() +
+                  (linesOf(row).length === 0 ? " — it lists no products (an uploaded PDF), add the lines by hand" : isBareUpload(accepted.quoteVersion?.snapshot) ? " — its PDF lists no products, so the draft quote's products were used" : "")
+                : "no accepted quote — add the lines by hand"
+        }`,
         actor
     );
     return row;
@@ -301,9 +345,9 @@ export const procurementBoard = async (query = {}, actor) => {
     const boqOf = new Map(lists.map((row) => [row.opportunityId, linesOf(row)]));
     const unrecorded = wanted.filter((id) => !rows.has(id));
     if (unrecorded.length) {
-        const quoted = await acceptedProposalsFor(unrecorded);
-        const unstocked = await unstockedProductIds(unrecorded.map((id) => quoted.get(id)?.quoteVersion?.snapshot));
-        for (const id of unrecorded) boqOf.set(id, linesFromSnapshot(quoted.get(id)?.quoteVersion?.snapshot, unstocked));
+        const { snapshots } = await quotedSnapshotsFor(unrecorded);
+        const unstocked = await unstockedProductIds([...snapshots.values()]);
+        for (const id of unrecorded) boqOf.set(id, linesFromSnapshot(snapshots.get(id), unstocked));
     }
     const statuses = await jobStockStatuses(wanted.map((id) => ({ id, boq: boqOf.get(id) ?? [] })));
     const summaryOf = (id) => {

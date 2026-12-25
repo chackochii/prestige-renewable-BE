@@ -10,7 +10,7 @@ import { parseId } from "../../../utils/ids.js";
 import { isStageNumber, LAST_STAGE } from "../../opportunity/service/stageAccess.js";
 import { UNIT_BRANDS } from "../model/businessUnit.js";
 
-const { BusinessUnit, UserBusinessUnit, Opportunity } = db;
+const { BusinessUnit, UserBusinessUnit, Opportunity, sequelize } = db;
 
 const UNIT_STATUSES = ["active", "configured", "inactive"];
 
@@ -218,23 +218,41 @@ export const getBusinessUnit = async (id) => {
     return unit;
 };
 
+// The platform runs one business unit and one only: once a unit exists, no
+// other can be created (edit the existing one instead). Deleting the unit,
+// which is only allowed while it has no opportunities, frees the slot again.
+export const MAX_BUSINESS_UNITS = 1;
+
 export const createBusinessUnit = async (payload) => {
     if (typeof payload?.code !== "string" || !payload.code.trim())
         throw httpError(400, "code is required");
     if (typeof payload?.name !== "string" || !payload.name.trim())
         throw httpError(400, "name is required");
 
-    const existing = await BusinessUnit.findOne({ where: { code: payload.code } });
-    if (existing) throw httpError(409, `Business unit code "${payload.code}" already exists`);
+    // The count and the insert share one transaction behind an advisory lock,
+    // so two create requests sent at the same moment cannot both get through.
+    return sequelize.transaction(async (transaction) => {
+        await sequelize.query("SELECT pg_advisory_xact_lock(hashtext('business_units.create'))", { transaction });
 
-    return BusinessUnit.create({
-        code: payload.code.trim(),
-        name: payload.name.trim(),
-        legalName: payload.legalName,
-        timezone: payload.timezone,
-        status: payload.status,
-        ...(payload.brand !== undefined ? { brand: validateBrand(payload.brand) } : {}),
-        ...validateConfig(payload), // omitted fields fall back to model defaults (full solar workflow)
+        const count = await BusinessUnit.count({ transaction });
+        if (count >= MAX_BUSINESS_UNITS)
+            throw httpError(409, "Only one business unit is allowed. Edit the existing unit instead of creating a new one.");
+
+        const existing = await BusinessUnit.findOne({ where: { code: payload.code }, transaction });
+        if (existing) throw httpError(409, `Business unit code "${payload.code}" already exists`);
+
+        return BusinessUnit.create(
+            {
+                code: payload.code.trim(),
+                name: payload.name.trim(),
+                legalName: payload.legalName,
+                timezone: payload.timezone,
+                status: payload.status,
+                ...(payload.brand !== undefined ? { brand: validateBrand(payload.brand) } : {}),
+                ...validateConfig(payload), // omitted fields fall back to model defaults (full solar workflow)
+            },
+            { transaction }
+        );
     });
 };
 

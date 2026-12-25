@@ -17,6 +17,7 @@ import { parseId } from "../../../utils/ids.js";
 import storage from "../../../utils/storage.js";
 import { priceList } from "../../inventory/service/productService.js";
 import { extensionOf, MIME_BY_EXTENSION } from "./leadAttachmentService.js";
+import { cleanRows } from "../quoteRows.js";
 import { recordSystemEvent } from "./leadWorkflowService.js";
 import { assertEditable, findQuote, loadQuoteFor, presentQuote } from "./quoteService.js";
 
@@ -27,11 +28,9 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
 const MAX_BYTES = 15 * 1024 * 1024;
 const MAX_PAGES = 30;
 const MAX_ROWS = 200;
-const MAX_QUANTITY = 1_000_000;
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const clean = (value, max = 500) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-const sameText = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
 
 // ---- Reading the text with its positions ---------------------------------------
 
@@ -481,25 +480,7 @@ export const applyExternalQuote = async (id, payload = {}, actor) => {
 
     const mode = payload.mode === "add" ? "add" : "replace";
     const catalog = await priceList({ businessUnitId: opportunity.businessUnitId }, null);
-    const items = [];
-    for (const [i, line] of (Array.isArray(payload.items) ? payload.items : []).entries()) {
-        const where = `Row ${i + 1}`;
-        const entry = catalog.find((item) => item.key === clean(line?.itemKey, 100));
-        const brand = entry?.brands.find((b) => sameText(b.name, line?.brand));
-        if (!entry || !brand) throw httpError(400, `${where}: choose the product it is`);
-        const quantity = Number(line?.quantity);
-        if (!Number.isFinite(quantity) || quantity <= 0 || quantity > MAX_QUANTITY) throw httpError(400, `${where}: quantity must be greater than zero`);
-        const unitPrice = Number(line?.unitPrice);
-        if (!Number.isFinite(unitPrice) || unitPrice < 0) throw httpError(400, `${where}: price cannot be negative`);
-        const discountPct = line?.discountPct === undefined || line.discountPct === "" ? 0 : Number(line.discountPct);
-        if (!Number.isFinite(discountPct) || discountPct < 0 || discountPct > 100) throw httpError(400, `${where}: discount must be between 0 and 100`);
-        const existing = items.find((item) => item.itemKey === entry.key && item.brand === brand.name && item.unitPrice === round2(unitPrice) && item.discountPct === discountPct);
-        if (existing) {
-            existing.quantity = round2(existing.quantity + quantity); // the same product at the same price twice is one line
-            continue;
-        }
-        items.push({ itemKey: entry.key, itemName: entry.name, brand: brand.name, unit: entry.unit || "", quantity: round2(quantity), unitPrice: round2(unitPrice), discountPct });
-    }
+    const items = cleanRows(payload.items, catalog);
     if (!items.length) throw httpError(400, "Choose at least one row to put on the quote");
 
     await sequelize.transaction(async (transaction) => {

@@ -17,7 +17,8 @@ import { PROJECT_TYPES, TAX_TREATMENTS } from "../model/quote.js";
 import { COST_CALC_TYPES, COST_KINDS } from "../model/quoteCost.js";
 import { recordSystemEvent } from "./leadWorkflowService.js";
 import { statusByVersion } from "./quoteApprovalService.js";
-import { productForQuoteKey } from "../../inventory/service/productService.js";
+import { priceList, productForQuoteKey } from "../../inventory/service/productService.js";
+import { cleanRows } from "../quoteRows.js";
 
 const { Opportunity, BusinessUnit, Quote, QuoteItem, QuoteCost, QuoteVersion, User, sequelize } = db;
 
@@ -25,6 +26,16 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
 
 const num = (value) => (value === null || value === undefined || value === "" ? null : Number(value));
 const text = (value, max) => String(value ?? "").trim().slice(0, max);
+/** A quote line as kept with an uploaded PDF: what it is, how many, and the price it was entered at. */
+const materialOf = (item) => ({
+    itemKey: item.itemKey,
+    itemName: item.itemName,
+    brand: item.brand ?? null,
+    unit: item.unit ?? "",
+    quantity: Number(item.quantity),
+    unitPrice: Number(item.unitPrice),
+    discountPct: Number(item.discountPct) || 0,
+});
 const money = (value) => new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" }).format(Number(value) || 0);
 
 const loadOpportunity = async (id) =>
@@ -509,8 +520,14 @@ export const createVersion = async (id, payload = {}, actor) => {
 /**
  * Saves a quote PDF the estimator uploaded (already on the job's documents) as
  * the next version of the job's quote, to be sent to the customer as it is:
- * { documentId, grandTotal (incl. GST), quoteNumber? } → the version. It does
- * not touch the draft quote — that stays editable and is just another choice.
+ * { documentId, grandTotal (incl. GST), quoteNumber?, items? } → the version. It
+ * does not touch the draft quote — that stays editable and is just another choice.
+ *
+ * The PDF has no product lines of its own, but the job still needs its
+ * products (Product Allocation builds the materials list from the accepted
+ * quote). They are kept with the version as `snapshot.materials`: the rows the
+ * user matched to products when they read the PDF (`items`, as for an external
+ * quote), else the products on the job's draft quote at that moment.
  */
 export const createUploadedVersion = async (id, payload = {}, actor) => {
     const opportunity = await loadOpportunity(id);
@@ -525,6 +542,9 @@ export const createUploadedVersion = async (id, payload = {}, actor) => {
     if (grandTotal === null || !Number.isFinite(grandTotal) || grandTotal <= 0 || grandTotal > 100_000_000)
         throw httpError(400, "Enter the quote's total including GST - it must be more than zero");
 
+    // Rows the user matched to products (checked like an external quote's rows); none → the draft's products, below.
+    const matched = Array.isArray(payload.items) && payload.items.length ? cleanRows(payload.items.slice(0, 200), await priceList({ businessUnitId: opportunity.businessUnitId }, null)) : [];
+
     const version = await sequelize.transaction(async (transaction) => {
         let quote = await Quote.findOne({ where: { opportunityId: opportunity.id }, order: [["id", "ASC"]], transaction, lock: transaction.LOCK.UPDATE });
         if (!quote) {
@@ -536,6 +556,9 @@ export const createUploadedVersion = async (id, payload = {}, actor) => {
         }
         const highest = (await QuoteVersion.max("version", { where: { quoteId: quote.id }, transaction })) ?? 0;
         const quoteNumber = text(payload.quoteNumber, 40) || quote.quoteNumber;
+        const materials = matched.length
+            ? matched
+            : (await QuoteItem.findAll({ where: { quoteId: quote.id }, order: [["sortOrder", "ASC"], ["id", "ASC"]], limit: 200, transaction })).map(materialOf);
         return QuoteVersion.create(
             {
                 quoteId: quote.id,
@@ -550,6 +573,8 @@ export const createUploadedVersion = async (id, payload = {}, actor) => {
                     // Read by exGstTotalOf: the total is GST-inclusive.
                     quote: { quoteNumber, taxTreatment: "inclusive", gstRatePct: 10 },
                     uploadedQuote: { opportunityId: opportunity.id, documentId: doc.id, filename: doc.name },
+                    // The products that go with the PDF — what Product Allocation lists for the job.
+                    ...(materials.length ? { materials } : {}),
                 },
                 createdById: actor?.id ?? null,
             },
@@ -559,7 +584,14 @@ export const createUploadedVersion = async (id, payload = {}, actor) => {
 
     const estimate = exGstTotalOf(version);
     if (estimate !== null) await opportunity.update({ estimatedValue: estimate });
-    await recordSystemEvent(opportunity, `Uploaded quote "${doc.name}" saved as version ${version.version} (${money(grandTotal)}) - it can be sent to proposal as it is.`, actor);
+    const kept = Array.isArray(version.snapshot?.materials) ? version.snapshot.materials.length : 0;
+    await recordSystemEvent(
+        opportunity,
+        `Uploaded quote "${doc.name}" saved as version ${version.version} (${money(grandTotal)}) - it can be sent to proposal as it is. ${
+            kept ? `${kept} product${kept === 1 ? "" : "s"} kept with it for Product Allocation.` : "No products were kept with it - add them to the quote, or in Product Allocation."
+        }`,
+        actor
+    );
 
     const row = await QuoteVersion.findByPk(version.id, { include: [VERSION_CREATOR] });
     return presentVersion(row);
