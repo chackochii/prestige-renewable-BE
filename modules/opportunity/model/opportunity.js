@@ -65,8 +65,13 @@ export default (sequelize, DataTypes) => {
         "Opportunity",
         {
             id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
-            // e.g. PRS-26-0008 — unique among non-deleted rows (partial index opportunities_number_active_uq)
+            // What the record is known by: the lead number (PRS-26-0008) until the customer accepts the
+            // proposal, then the job number (PRS-J-26-0008, projects.code) for good - approvals to close.
+            // Unique among non-deleted rows (partial index opportunities_number_active_uq).
             number: { type: DataTypes.STRING(20), allowNull: false },
+            // The number the lead was captured with. Never changes; the lead counter, quote and proposal
+            // numbers and the file folder follow it. Equal to `number` until the job is opened.
+            leadNumber: { type: DataTypes.STRING(20), allowNull: false },
             businessUnitId: { type: DataTypes.INTEGER, allowNull: false },
             stage: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1, validate: { min: 1, max: 11 } }, // stageAccess.LAST_STAGE
             lifecycle: {
@@ -86,7 +91,7 @@ export default (sequelize, DataTypes) => {
                 allowNull: false,
                 defaultValue: "internal",
                 validate: {
-                    isIn: [["internal", "inbound", "referrer", "google_ads", "meta_ads", "servicem8"]],
+                    isIn: [["internal", "inbound", "referrer", "client_referral", "google_ads", "meta_ads", "servicem8"]],
                 },
             },
             // The inbound_leads row this opportunity was converted from —
@@ -314,6 +319,11 @@ export default (sequelize, DataTypes) => {
             ],
         }
     );
+
+    // A record made without a lead number (a script, a seeder) is its own lead number.
+    Opportunity.beforeValidate((row) => {
+        if (!row.leadNumber && row.number) row.leadNumber = row.number;
+    });
 
     Opportunity.associate = (db) => {
         Opportunity.belongsTo(db.BusinessUnit, { foreignKey: "businessUnitId", as: "businessUnit" });

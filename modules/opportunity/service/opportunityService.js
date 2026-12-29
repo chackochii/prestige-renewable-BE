@@ -31,7 +31,8 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
 
 // Sources a person can pick on the form. The ad/ServiceM8 sources are set by
 // inbound-lead conversion only, never by hand.
-const MANUAL_LEAD_SOURCES = ["internal", "inbound", "referrer"];
+// client_referral: someone a client referred (Referrals page → Create lead). No referrer or commission.
+const MANUAL_LEAD_SOURCES = ["internal", "inbound", "referrer", "client_referral"];
 
 // Fields the client may set directly; everything else (number, stage,
 // lifecycle, SLA, margin floor, owners' audit trail) is server-managed.
@@ -242,18 +243,25 @@ const nextNumber = async (unit, transaction) => {
     // year's, whatever the server's clock says.
     const year = unitYear2(unit);
     const prefix = `${unit.code}-${year}-`;
+    // The lead number, not `number`: a signed job's `number` is its job number by now.
     const last = await Opportunity.findOne({
-        where: { number: { [Op.like]: `${prefix}%` } },
+        where: { leadNumber: { [Op.like]: `${prefix}%` } },
         // Longest number first, then lexical: with a fixed prefix that is
         // numeric order, so 10000 still sorts above 9999 once the padding
         // is outgrown.
-        order: [[sequelize.fn("LENGTH", sequelize.col("number")), "DESC"], ["number", "DESC"]],
+        order: [[sequelize.fn("LENGTH", sequelize.col("lead_number")), "DESC"], ["leadNumber", "DESC"]],
         paranoid: false,
         transaction,
     });
-    const lastSequence = last ? Number(last.number.slice(prefix.length)) : 0;
+    const lastSequence = last ? Number(last.leadNumber.slice(prefix.length)) : 0;
     const sequence = (Number.isInteger(lastSequence) && lastSequence > 0 ? lastSequence : 0) + 1;
     return `${prefix}${String(sequence).padStart(4, "0")}`;
+};
+
+/** A new lead is known by one number, and that is also its lead number. */
+const newLeadNumbers = async (unit, transaction) => {
+    const number = await nextNumber(unit, transaction);
+    return { number, leadNumber: number };
 };
 
 /**
@@ -287,7 +295,7 @@ export const searchCondition = (search) => {
     const term = `%${String(search).trim().replace(/[\\%_]/g, "\\$&")}%`;
     return {
         [Op.or]: [
-            "number", "customerLegalName", "customerTradingName", "customerFirstName", "customerLastName",
+            "number", "leadNumber", "customerLegalName", "customerTradingName", "customerFirstName", "customerLastName",
             "customerEmail", "customerPhone", "siteSuburb",
         ].map((field) => ({ [field]: { [Op.iLike]: term } })),
     };
@@ -640,7 +648,7 @@ export const createLead = async (payload = {}, actor, { findDuplicate = null, in
         return Opportunity.create(
             {
                 ...fields,
-                number: await nextNumber(unit, transaction),
+                ...(await newLeadNumbers(unit, transaction)),
                 businessUnitId: unit.id,
                 stage: 1,
                 lifecycle: "Active",

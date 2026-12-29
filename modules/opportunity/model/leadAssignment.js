@@ -1,6 +1,8 @@
-// The salesperson assignment trail on a lead: every assignment, reassignment
-// and unassignment — from whom, to whom, by whom, when and why. Append-only.
+// The assignment trail on a lead: every assignment, reassignment and
+// unassignment of the salesperson, the estimator and the operations
+// coordinator — from whom, to whom, by whom, when and why. Append-only.
 export const ASSIGNMENT_KINDS = ["assigned", "reassigned", "unassigned"];
+export const ASSIGNMENT_ROLES = ["salesperson", "estimator", "coordinator"];
 
 export default (sequelize, DataTypes) => {
     const LeadAssignment = sequelize.define(
@@ -8,6 +10,8 @@ export default (sequelize, DataTypes) => {
         {
             id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
             opportunityId: { type: DataTypes.INTEGER, allowNull: false },
+            // Which place on the job changed hands (migration 20270104000001); earlier rows are all the salesperson.
+            role: { type: DataTypes.STRING(20), allowNull: false, defaultValue: "salesperson", validate: { isIn: [ASSIGNMENT_ROLES] } },
             fromUserId: { type: DataTypes.INTEGER, allowNull: true },
             toUserId: { type: DataTypes.INTEGER, allowNull: true },
             assignedById: { type: DataTypes.INTEGER, allowNull: true },

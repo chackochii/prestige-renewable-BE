@@ -212,7 +212,7 @@ export const sendProposal = async (id, payload = {}, actor, { linkBase } = {}) =
         return Proposal.create(
             {
                 opportunityId: opportunity.id,
-                number: `${opportunity.number}-P${version}`,
+                number: `${opportunity.leadNumber || opportunity.number}-P${version}`, // the lead number keeps one proposal family
                 version,
                 status: "issued",
                 quoteVersionId: quoteVersion.id,
@@ -303,6 +303,11 @@ const applyResponse = async (opportunity, proposal, { decision, name, note, chan
                 ...(Number.isFinite(incGst) ? { acceptedValueIncGst: Math.round(incGst * 100) / 100 } : {}),
                 ...(Number.isFinite(gstRate) ? { acceptedGstRatePct: gstRate } : {}),
             });
+        // A signed job is a project from here on (Project Status), and the record takes its job number
+        // now - before the notice below and before the move to Approvals - so nothing after the
+        // acceptance carries the lead number. Never refuses the acceptance: a failure is logged and
+        // the project can be opened by hand.
+        await ensureProjectFor(opportunity, actor, { signedAt: now });
     }
 
     const who = channel === "customer" ? `${name || "The customer"} (online)` : `${actor?.name || "Sales"}, on the customer's behalf${name ? ` (${name})` : ""}`;
@@ -331,9 +336,6 @@ const applyResponse = async (opportunity, proposal, { decision, name, note, chan
     // A yes moves the job on — if it is still sitting at the proposal stage.
     if (decision === "accepted" && opportunity.lifecycle === "Active" && opportunity.stage === PROPOSAL_STAGE)
         await moveToNextStage(opportunity, actor, { byline: channel === "customer" ? "accepted online by the customer" : null });
-    // A signed job is a project from here on (Project Status). Never refuses
-    // the acceptance: a failure is logged and the project can be opened by hand.
-    if (decision === "accepted") await ensureProjectFor(opportunity, actor, { signedAt: now });
 };
 
 /** { outcome: accepted | rejected | renegotiate, note?, customerName? } — an answer given by phone or in person. */

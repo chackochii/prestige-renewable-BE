@@ -170,6 +170,7 @@ const loadByToken = async (token) => {
                 attributes: [
                     "id",
                     "number",
+                    "leadNumber",
                     "businessUnitId",
                     "siteLine1",
                     "siteSuburb",

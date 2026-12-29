@@ -34,7 +34,7 @@ const LOAN_DOCUMENT_CATEGORY = "approval";
 const fmt = (value) => new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" }).format(Number(value) || 0);
 
 const INCLUDE = [
-    { model: Opportunity, as: "opportunity", attributes: ["id", "number", "stage", "lifecycle", "customerLegalName", "customerTradingName", "salespersonId", "siteSuburb"] },
+    { model: Opportunity, as: "opportunity", attributes: ["id", "number", "leadNumber", "stage", "lifecycle", "customerLegalName", "customerTradingName", "salespersonId", "siteSuburb"] },
     { model: BusinessUnit, as: "businessUnit", attributes: ["id", "code", "name"] },
     { model: User, as: "salesRep", attributes: ["id", "name"] },
     { model: User, as: "submittedBy", attributes: ["id", "name"] },

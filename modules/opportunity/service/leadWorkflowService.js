@@ -1,14 +1,16 @@
 // Lead workflow actions that are events in their own right rather than plain
 // field edits: the job-history log, role assignments (salesperson, estimator,
-// operational coordinator) and the business-owner notification. Each
-// assignment writes a system entry to the history so the trail is complete.
+// operational coordinator), the Business Owner's reassignment of them, and the
+// business-owner notification. Each assignment writes a system entry to the
+// history so the trail is complete.
 import db from "../../../models/index.js";
 import { parseId } from "../../../utils/ids.js";
 import { SUPER_ROLE_CODE } from "../../role/service/roleService.js";
 import { notify } from "../../notification/service/notificationService.js";
-import { assertMayChangeSalesperson, canReassign, recordAssignment } from "./leadAssignmentService.js";
+import { assertMayChangePerson, assertMayChangeSalesperson, canReassign, recordAssignment } from "./leadAssignmentService.js";
+import { PEOPLE, lockedReason, personRole, projectChange } from "./assignmentPeople.js";
 
-const { Opportunity, OpportunityHistory, User, UserBusinessUnit, BusinessUnit } = db;
+const { Opportunity, OpportunityHistory, Project, User, UserBusinessUnit, BusinessUnit } = db;
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -94,12 +96,47 @@ export const assertAssignable = async (userId, opportunity, label) => {
 const isBlank = (value) => value === undefined || value === null || String(value).trim() === "";
 
 /**
+ * Puts `user` in the salesperson, estimator or coordinator place of the job and
+ * does everything that goes with it: the history entry, the assignment trail,
+ * the notice to the new person (and to the old one when they are replaced), and
+ * the job's project record when it already carries that person.
+ *
+ * A place that is already filled can only be changed by an authorised user
+ * (leads.reassign) and never once the job is Closed or Lost; filling an empty
+ * place is open to anyone who can edit the lead.
+ */
+const changePerson = async (opportunity, role, user, { reason = null, extra = {} } = {}, actor, ctx = null) => {
+    const { field, label, event } = PEOPLE[role];
+    const previousId = opportunity[field] ?? null;
+    await assertMayChangePerson(opportunity, role, user.id, actor);
+    const changed = previousId !== user.id;
+    await opportunity.update({ [field]: user.id, ...extra });
+    if (!changed) return opportunity.id;
+    const why = isBlank(reason) ? null : String(reason).trim().slice(0, 2000);
+    const previous = previousId ? await User.findByPk(previousId, { attributes: ["id", "name"], paranoid: false }) : null;
+    await recordSystemEvent(
+        opportunity,
+        previous ? `${label} reassigned: ${previous.name} → ${user.name}${why ? ` — ${why}` : ""}` : `${label} assigned: ${user.name}`,
+        actor
+    );
+    await recordAssignment(opportunity, { role, fromId: previousId, toId: user.id, reason: why }, actor, ctx);
+    // After the customer accepts, the job's project carries the salesperson and the coordinator too.
+    if (previousId && PEOPLE[role].projectField) {
+        const project = await Project.findOne({ where: { opportunityId: opportunity.id } });
+        const change = projectChange(role, project, previousId, user.id);
+        if (change) await project.update(change);
+    }
+    await notifyAssignee(opportunity, { event, user, role: label }, actor);
+    return opportunity.id;
+};
+
+/**
  * { salespersonId: number | null, reason? } — leaving the lead unassigned
  * needs a reason, which is kept on the record (unassignedReason).
  */
 //
 // A lead already assigned to one representative cannot be given to another
-// (or left without one) except by an authorised user — leads.approve; anyone
+// (or left without one) except by an authorised user — leads.reassign; anyone
 // else gets 409 "This lead has already been assigned to <name>. …". Every
 // change is kept in the assignment trail (GET /:id/assignments).
 export const assignSalesperson = async (id, payload = {}, actor, ctx = null) => {
@@ -119,64 +156,57 @@ export const assignSalesperson = async (id, payload = {}, actor, ctx = null) => 
         return opportunity.id;
     }
     const user = await assertAssignable(payload.salespersonId, opportunity, "salesperson");
-    await assertMayChangeSalesperson(opportunity, user.id, actor);
-    const changed = opportunity.salespersonId !== user.id;
-    await opportunity.update({ salespersonId: user.id, unassignedReason: null });
-    if (changed) {
-        const reason = isBlank(payload.reason) ? null : String(payload.reason).trim().slice(0, 2000);
-        const previous = previousId ? await User.findByPk(previousId, { attributes: ["id", "name"], paranoid: false }) : null;
-        await recordSystemEvent(
-            opportunity,
-            previous ? `Salesperson reassigned: ${previous.name} → ${user.name}${reason ? ` — ${reason}` : ""}` : `Salesperson assigned: ${user.name}`,
-            actor
-        );
-        await recordAssignment(opportunity, { fromId: previousId, toId: user.id, reason }, actor, ctx);
-        await notifyAssignee(opportunity, { event: "assignment.salesperson", user, role: "Salesperson" }, actor);
-    }
-    return opportunity.id;
+    return changePerson(opportunity, "salesperson", user, { reason: payload.reason, extra: { unassignedReason: null } }, actor, ctx);
 };
 
-/**
- * The deliberate transfer: { salespersonId, reason } by an authorised user
- * (leads.approve). The reason is required — it is what the trail is for.
- */
-export const reassignSalesperson = async (id, payload = {}, actor, ctx = null) => {
-    if (!(await canReassign(actor))) throw httpError(403, "Only an authorised user (leads.approve) can reassign a lead");
-    if (isBlank(payload.salespersonId)) throw httpError(400, "salespersonId is required");
-    if (isBlank(payload.reason)) throw httpError(400, "Give the reason for the reassignment");
-    return assignSalesperson(id, { salespersonId: payload.salespersonId, reason: payload.reason }, actor, ctx);
-};
-
-/** { estimatorId } */
-export const assignEstimator = async (id, payload = {}, actor) => {
+/** { estimatorId, reason? } */
+export const assignEstimator = async (id, payload = {}, actor, ctx = null) => {
     const opportunity = await loadOpportunity(id);
     if (isBlank(payload.estimatorId)) throw httpError(400, "estimatorId is required");
     const user = await assertAssignable(payload.estimatorId, opportunity, "estimator");
-    const changed = opportunity.estimatorId !== user.id;
-    await opportunity.update({ estimatorId: user.id });
-    if (changed) {
-        await recordSystemEvent(opportunity, `Estimator assigned: ${user.name}`, actor);
-        await notifyAssignee(opportunity, { event: "assignment.estimator", user, role: "Estimator" }, actor);
-    }
-    return opportunity.id;
+    return changePerson(opportunity, "estimator", user, { reason: payload.reason }, actor, ctx);
 };
 
-/** { operationalCoordinatorId } — who runs the client visit. */
-export const assignCoordinator = async (id, payload = {}, actor) => {
+/** { operationalCoordinatorId, reason? } — who runs the client visit. */
+export const assignCoordinator = async (id, payload = {}, actor, ctx = null) => {
     const opportunity = await loadOpportunity(id);
     if (isBlank(payload.operationalCoordinatorId)) throw httpError(400, "operationalCoordinatorId is required");
     const user = await assertAssignable(payload.operationalCoordinatorId, opportunity, "operational coordinator");
-    const changed = opportunity.operationalCoordinatorId !== user.id;
-    await opportunity.update({ operationalCoordinatorId: user.id, needsClientVisit: true });
-    if (changed) {
-        await recordSystemEvent(opportunity, `Operational coordinator assigned: ${user.name}`, actor);
-        await notifyAssignee(
-            opportunity,
-            { event: "assignment.coordinator", user, role: "Operations coordinator" },
-            actor
-        );
-    }
-    return opportunity.id;
+    return changePerson(opportunity, "coordinator", user, { reason: payload.reason, extra: { needsClientVisit: true } }, actor, ctx);
+};
+
+/**
+ * The deliberate transfer: { role, userId, reason } by the Business Owner
+ * (leads.reassign) — role is salesperson, estimator or coordinator. The reason
+ * is required, it is what the trail is for. Refused once the job is Closed or Lost.
+ */
+export const reassignPerson = async (id, payload = {}, actor, ctx = null) => {
+    const role = personRole(payload.role);
+    if (!role) throw httpError(400, "role must be salesperson, estimator or coordinator");
+    if (!(await canReassign(actor))) throw httpError(403, "Only the Business Owner can reassign people on a job");
+    if (isBlank(payload.userId)) throw httpError(400, "userId is required");
+    if (isBlank(payload.reason)) throw httpError(400, "Give the reason for the reassignment");
+    if (String(payload.reason).trim().length > 2000) throw httpError(400, "reason is too long");
+    const opportunity = await loadOpportunity(id);
+    const locked = lockedReason(opportunity);
+    if (locked) throw httpError(409, locked);
+    const { field, label } = PEOPLE[role];
+    const user = await assertAssignable(payload.userId, opportunity, label.toLowerCase());
+    if (opportunity[field] === user.id) throw httpError(400, `${user.name} is already the ${label.toLowerCase()} on this job`);
+    return changePerson(
+        opportunity,
+        role,
+        user,
+        { reason: payload.reason, extra: role === "salesperson" ? { unassignedReason: null } : role === "coordinator" ? { needsClientVisit: true } : {} },
+        actor,
+        ctx
+    );
+};
+
+/** The salesperson case, kept for the older endpoint: { salespersonId, reason }. */
+export const reassignSalesperson = async (id, payload = {}, actor, ctx = null) => {
+    if (isBlank(payload.salespersonId)) throw httpError(400, "salespersonId is required");
+    return reassignPerson(id, { role: "salesperson", userId: payload.salespersonId, reason: payload.reason }, actor, ctx);
 };
 
 // ---- Notifications ----------------------------------------------------------

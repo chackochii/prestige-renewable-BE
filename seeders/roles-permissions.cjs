@@ -110,6 +110,9 @@ const PERMISSIONS = MODULES.flatMap(([prefix, label]) =>
     ["marketing.update", "Update Marketing", "Marketing"],
     ["marketing.delete", "Delete Marketing", "Marketing"],
     ["marketing.approve", "Approve Marketing", "Marketing"],
+    // Reassigning the salesperson, estimator or coordinator on a job when the
+    // person is not available — the Business Owner (migration 20270104000001).
+    ["leads.reassign", "Reassign the salesperson, estimator or operations coordinator on a job", "Leads"],
 ]);
 
 const ALL = PERMISSIONS.map(([code]) => code);
@@ -137,6 +140,7 @@ const GRANTS = {
         "pricing.cost.read", "equipment.update", "suppliers.credit.manage",
         ...of("loans", "read", "update", "delete"),
         "quotes.approve", "activity.read", "skills.manage",
+        "leads.reassign",
     ],
     SMM: [
         ...of("leads", "create", "read", "update", "delete", "approve"),

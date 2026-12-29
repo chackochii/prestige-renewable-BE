@@ -14,6 +14,7 @@ import defineBusinessUnitPage from "../modules/page/model/businessUnitPage.js";
 import defineIntegrationConnection from "../modules/lead/model/integrationConnection.js";
 import defineInboundLead from "../modules/lead/model/inboundLead.js";
 import defineReferrer from "../modules/referrer/model/referrer.js";
+import defineLinkReferral from "../modules/referrer/model/linkReferral.js";
 import defineOpportunity from "../modules/opportunity/model/opportunity.js";
 import defineOpportunityHistory from "../modules/opportunity/model/opportunityHistory.js";
 import defineQuote from "../modules/opportunity/model/quote.js";
@@ -85,6 +86,7 @@ db.UserBusinessUnit = defineUserBusinessUnit(sequelize, DataTypes);
 db.AppPage = defineAppPage(sequelize, DataTypes);
 db.BusinessUnitPage = defineBusinessUnitPage(sequelize, DataTypes);
 db.Referrer = defineReferrer(sequelize, DataTypes);
+db.LinkReferral = defineLinkReferral(sequelize, DataTypes);
 db.Campaign = defineCampaign(sequelize, DataTypes);
 db.CampaignDailyMetric = defineCampaignDailyMetric(sequelize, DataTypes);
 db.Opportunity = defineOpportunity(sequelize, DataTypes);
@@ -189,6 +191,7 @@ export const {
     AppPage,
     BusinessUnitPage,
     Referrer,
+    LinkReferral,
     Campaign,
     CampaignDailyMetric,
     Opportunity,

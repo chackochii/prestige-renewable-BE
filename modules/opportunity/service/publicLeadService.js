@@ -155,7 +155,8 @@ export const validatePublicLead = (body) => {
 // link staff shared (?unit=PRS), else PUBLIC_LEAD_UNIT_CODE, else the first
 // accepting unit by code. An unknown or inactive code is rejected rather than
 // quietly falling back, so a stale link is noticed instead of misfiling leads.
-const resolveUnit = async (code) => {
+// Also used by the shared referral link (referrerService), which lands in a unit the same way.
+export const resolvePublicUnit = async (code) => {
     const wanted = code || String(process.env.PUBLIC_LEAD_UNIT_CODE || "").trim().toUpperCase();
     if (wanted) {
         const unit = await BusinessUnit.findOne({ where: { code: wanted, status: ACCEPTING_STATUSES } });
@@ -179,7 +180,7 @@ export const publicLeadBrand = async (code) => {
     const businessUnit = clean(code).toUpperCase();
     if (businessUnit && !RULES.businessUnit.pattern.test(businessUnit))
         throw httpError(400, BAD_LINK, [{ field: "businessUnit", message: BAD_LINK }]);
-    const unit = await resolveUnit(businessUnit);
+    const unit = await resolvePublicUnit(businessUnit);
     return { businessUnit: unit.code, brand: unit.brand };
 };
 
@@ -211,7 +212,7 @@ export const createPublicLead = async (body = {}) => {
     if (honeypot) return { number: null, businessUnit: null };
     if (errors.length) throw httpError(400, errors[0].message, errors);
 
-    const unit = await resolveUnit(fields.businessUnit);
+    const unit = await resolvePublicUnit(fields.businessUnit);
 
     let opportunity;
     try {

@@ -1,4 +1,6 @@
 import { pipeline } from "node:stream/promises";
+import logger from "../../../utils/logger.js";
+import { getReferral, setReferralStatus } from "../../referrer/service/referrerService.js";
 import { readExternalQuote, applyExternalQuote } from "../service/externalQuoteService.js";
 import { handOverToProposal } from "../service/estimationHandover.js";
 import {
@@ -88,8 +90,26 @@ export const getOne = asyncHandler(async (req, res) => {
     successResponse(res, { data: opportunity });
 });
 
+// `fromReferral` ("fb-12-0" / "link-5", from the Referrals page's Create lead): the referred
+// person is checked before the lead is made (same unit, one the caller works in), then marked
+// "Became a lead" and linked to it. The lead stands even if that last step fails; the
+// response then carries referralWarning.
 export const create = asyncHandler(async (req, res) => {
+    const fromReferral = req.body?.fromReferral ? String(req.body.fromReferral) : null;
+    if (fromReferral) {
+        const referral = await getReferral(fromReferral, req.user);
+        if (String(referral.businessUnitId) !== String(req.body.businessUnitId))
+            throw Object.assign(new Error("That referral belongs to another business unit"), { status: 400 });
+    }
     const opportunity = await createLead(req.body, req.user, { ctx: req.activity });
+    if (fromReferral) {
+        try {
+            await setReferralStatus(fromReferral, { status: "lead" }, req.user, { leadId: opportunity.id });
+        } catch (err) {
+            logger.warn(`Lead ${opportunity.number} was made from referral ${fromReferral}, but the referral could not be marked: ${err.message}`);
+            opportunity.referralWarning = "The lead was saved, but the referral could not be marked as a lead. Set its status on the Referrals page.";
+        }
+    }
 
     successResponse(res, { data: opportunity }, 201);
 });
@@ -231,7 +251,7 @@ export const setSalesperson = asyncHandler(async (req, res) => {
 });
 
 export const setEstimator = asyncHandler(async (req, res) => {
-    await assignEstimator(req.params.id, req.body, req.user);
+    await assignEstimator(req.params.id, req.body, req.user, req.activity);
     const opportunity = await getOpportunity(req.params.id);
     await logAction(req, opportunity, "estimator_assigned", { estimatorId: opportunity.estimatorId, estimator: opportunity.estimator?.name ?? null });
 
@@ -239,7 +259,7 @@ export const setEstimator = asyncHandler(async (req, res) => {
 });
 
 export const setCoordinator = asyncHandler(async (req, res) => {
-    await assignCoordinator(req.params.id, req.body, req.user);
+    await assignCoordinator(req.params.id, req.body, req.user, req.activity);
     const opportunity = await getOpportunity(req.params.id);
     await logAction(req, opportunity, "coordinator_assigned", { operationalCoordinatorId: opportunity.operationalCoordinatorId, coordinator: opportunity.operationalCoordinator?.name ?? null });
 

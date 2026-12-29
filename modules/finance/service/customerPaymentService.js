@@ -15,6 +15,7 @@ import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService
 import { assignedUserIds, customerLabel } from "../../opportunity/service/opportunityPeople.js";
 import { PAYMENT_STATUSES, RECEIPT_METHODS } from "../model/customerPayment.js";
 import { outstandingCondition, receiptsWaitingCondition, statusCondition, totalsFor } from "../paymentQuery.js";
+import { nextInvoiceNumber } from "../invoiceNumber.js";
 import { planStagesOf, syncPlan } from "./invoicePlanService.js";
 import { STAGE_KEY, calendarDate, checkedExtras, daysBetween, extraLinesOf, extrasTotal } from "./invoiceRules.js";
 import { httpError, isBlank, requiredText, optionalText, optionalLongText, money, oneOf, today, round2, userBrief } from "../../equipment/service/shared.js";
@@ -343,6 +344,11 @@ export const createPayment = async (payload = {}, actor, ctx) => {
         await assertWithinContract({ job, amountInc: fields.amountInc, extras, transaction });
         if (round2(fields.amountInc - extras) === 0) await assertExtrasOnlyAllowed({ job, transaction });
         await assertStageFree({ job, milestone: fields.milestone, transaction });
+        // Left blank, an invoice is numbered from its job (SYD-J-26-0040-1) - never from its own row id.
+        if (!fields.invoiceNumber) {
+            const taken = await CustomerPayment.findAll({ where: { opportunityId: job.id }, attributes: ["invoiceNumber"], raw: true, transaction });
+            fields.invoiceNumber = nextInvoiceNumber(job.number, taken.map((t) => t.invoiceNumber));
+        }
         await assertNumberFree({ businessUnitId: job.businessUnitId, invoiceNumber: fields.invoiceNumber, transaction });
         return CustomerPayment.create(
             { opportunityId: job.id, businessUnitId: job.businessUnitId, projectId: project?.id ?? null, ...fields, receipts: [], createdById: actor?.id ?? null },

@@ -1,17 +1,19 @@
 // Lead assignment rules and the duplicate-lead check.
 //
-// One lead, one sales representative. Once a lead is assigned, moving it to
-// another representative (or taking the representative off it) is a
-// reassignment: only an authorised user — leads.approve (Business Owner, Sales
-// & Marketing Manager, Senior Sales Representative; ADM always) — may make it,
-// and it is recorded in lead_assignments with who, when and why. Anyone else
-// is refused with:
+// One lead, one sales representative, one estimator, one operations
+// coordinator. Once one of them is set, moving the job to another person (or
+// taking the person off it) is a reassignment: only an authorised user —
+// leads.reassign (the Business Owner; ADM always) — may make it, and it is
+// recorded in lead_assignments with who, when and why. Anyone else is refused;
+// for the salesperson with:
 //
 //   "This lead has already been assigned to <name>. Please check the existing
 //    assignment before proceeding."
 //
 // The same check runs wherever a salesperson can be set: the assign endpoint,
-// PATCH /opportunities/:id and lead creation.
+// PATCH /opportunities/:id and lead creation. (Until Dec 2026 the permission
+// was leads.approve, which Sales & Marketing Manager and Senior Sales
+// Representative also hold; they no longer reassign.)
 //
 // Duplicate leads are found by phone number and email address, not the name,
 // so two representatives never chase the same customer: an active lead in the
@@ -23,47 +25,55 @@ import { parseId } from "../../../utils/ids.js";
 import { userHasPermission } from "../../role/service/roleService.js";
 import { notify } from "../../notification/service/notificationService.js";
 import { recordActivity } from "../../activity/service/activityService.js";
+import { PEOPLE, alreadyAssignedMessage, lockedReason } from "./assignmentPeople.js";
 
 const { Opportunity, LeadAssignment, User, sequelize } = db;
 
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 
-/** The permission that lets someone reassign a lead and create a lead despite a duplicate. */
-export const REASSIGN_PERMISSION = "leads.approve";
+/** The permission that lets someone change a person who is already on a lead or job. */
+export const REASSIGN_PERMISSION = "leads.reassign";
 
 export const canReassign = (actor) => userHasPermission(actor, REASSIGN_PERMISSION);
-
-export const alreadyAssignedMessage = (name) =>
-    `This lead has already been assigned to ${name || "another sales representative"}. Please check the existing assignment before proceeding.`;
 
 const userName = async (id) => (id ? (await User.findByPk(id, { attributes: ["id", "name"], paranoid: false }))?.name ?? null : null);
 
 /**
- * Throws 409 (the message above) unless `actor` may move the lead from its
- * current representative to `nextId` (null = unassign). Assigning a lead with
- * no representative, or keeping the same one, is always allowed.
+ * Throws 409 unless `actor` may move the lead's `role` (salesperson, estimator
+ * or coordinator) from its current person to `nextId` (null = take them off).
+ * Filling an empty place, or keeping the same person, is always allowed; once
+ * the job is Closed or Lost nobody can change a person who is set.
  */
-export const assertMayChangeSalesperson = async (opportunity, nextId, actor) => {
-    const current = opportunity.salespersonId ? Number(opportunity.salespersonId) : null;
+export const assertMayChangePerson = async (opportunity, role, nextId, actor) => {
+    const field = PEOPLE[role].field;
+    const current = opportunity[field] ? Number(opportunity[field]) : null;
     const next = nextId === null || nextId === undefined || nextId === "" ? null : Number(nextId);
     if (!current || current === next) return;
+    const locked = lockedReason(opportunity);
+    if (locked) throw httpError(409, locked);
     if (await canReassign(actor)) return;
     const name = await userName(current);
-    throw httpError(409, alreadyAssignedMessage(name), {
-        errors: [{ field: "salespersonId", message: alreadyAssignedMessage(name) }],
+    const message = alreadyAssignedMessage(name, role);
+    throw httpError(409, message, {
+        errors: [{ field, message }],
         code: "LEAD_ALREADY_ASSIGNED",
-        details: { salesperson: { id: current, name } },
+        details: { role, person: { id: current, name }, ...(role === "salesperson" ? { salesperson: { id: current, name } } : {}) },
     });
 };
 
-/** Records one step of the trail and tells the previous representative when the lead was taken off them. */
-export const recordAssignment = async (opportunity, { fromId = null, toId = null, reason = null }, actor, ctx = null) => {
+/** The salesperson case of assertMayChangePerson (lead creation, PATCH and the assign endpoint). */
+export const assertMayChangeSalesperson = (opportunity, nextId, actor) => assertMayChangePerson(opportunity, "salesperson", nextId, actor);
+
+/** Records one step of the trail and tells the previous person when the lead was taken off them. */
+export const recordAssignment = async (opportunity, { role = "salesperson", fromId = null, toId = null, reason = null }, actor, ctx = null) => {
     const from = fromId ? Number(fromId) : null;
     const to = toId ? Number(toId) : null;
     if (from === to) return null;
+    const label = PEOPLE[role].label;
     const kind = !from ? "assigned" : to ? "reassigned" : "unassigned";
     const row = await LeadAssignment.create({
         opportunityId: opportunity.id,
+        role,
         fromUserId: from,
         toUserId: to,
         assignedById: actor?.id ?? null,
@@ -73,13 +83,13 @@ export const recordAssignment = async (opportunity, { fromId = null, toId = null
     const [fromName, toName] = await Promise.all([userName(from), userName(to)]);
     await recordActivity({
         actor, ctx, businessUnitId: opportunity.businessUnitId, entityType: "lead", entityId: opportunity.id, entityLabel: opportunity.number,
-        action: `salesperson_${kind}`, changes: { salespersonId: { from: fromName ?? from, to: toName ?? to } }, meta: { reason: row.reason },
+        action: `${role}_${kind}`, changes: { [PEOPLE[role].field]: { from: fromName ?? from, to: toName ?? to } }, meta: { reason: row.reason },
     });
     if (kind === "reassigned" && from && from !== actor?.id)
         await notify({
-            event: "assignment.salesperson.reassigned",
-            title: `${opportunity.number} reassigned to ${toName ?? "another representative"}`,
-            body: `The lead was moved from you to ${toName ?? "another representative"}${actor?.name ? ` by ${actor.name}` : ""}${row.reason ? `: ${row.reason}` : "."}`,
+            event: `assignment.${role}.reassigned`,
+            title: `${opportunity.number}: ${label.toLowerCase()} changed to ${toName ?? "someone else"}`,
+            body: `You are no longer the ${label.toLowerCase()} on this job. It was moved to ${toName ?? "another person"}${actor?.name ? ` by ${actor.name}` : ""}${row.reason ? `: ${row.reason}` : "."}`,
             userIds: [from],
             opportunity,
             actor,
@@ -95,17 +105,38 @@ const INCLUDE = [
 
 const brief = (u) => (u ? { id: u.id, name: u.name } : null);
 
-/** The lead's assignment trail, newest first, with who holds it now. */
+/**
+ * The lead's assignment trail, newest first, with who holds each place now.
+ * `current` / `assignedAt` are the salesperson (as before); `people` has all three.
+ */
 export const listAssignments = async (id) => {
-    const opportunity = await Opportunity.findByPk(parseId(id, "opportunity id"), { attributes: ["id", "number", "salespersonId"] });
+    const opportunity = await Opportunity.findByPk(parseId(id, "opportunity id"), {
+        attributes: ["id", "number", "lifecycle", ...Object.values(PEOPLE).map((p) => p.field)],
+    });
     if (!opportunity) throw httpError(404, "Opportunity not found");
     const rows = await LeadAssignment.findAll({ where: { opportunityId: opportunity.id }, include: INCLUDE, order: [["createdAt", "DESC"], ["id", "DESC"]] });
-    const current = opportunity.salespersonId ? await User.findByPk(opportunity.salespersonId, { attributes: ["id", "name"], paranoid: false }) : null;
+    const holders = await User.findAll({
+        where: { id: Object.values(PEOPLE).map((p) => opportunity[p.field]).filter(Boolean) },
+        attributes: ["id", "name"],
+        paranoid: false,
+    });
+    const byId = new Map(holders.map((u) => [u.id, u]));
+    const people = {};
+    for (const [role, { field }] of Object.entries(PEOPLE)) {
+        const userId = opportunity[field];
+        people[role] = {
+            user: userId ? brief(byId.get(userId)) : null,
+            assignedAt: rows.find((r) => r.role === role && r.toUserId && r.toUserId === userId)?.createdAt ?? null,
+        };
+    }
     return {
-        current: brief(current),
-        assignedAt: rows.find((r) => r.toUserId && r.toUserId === opportunity.salespersonId)?.createdAt ?? null,
+        current: people.salesperson.user,
+        assignedAt: people.salesperson.assignedAt,
+        people,
+        locked: lockedReason(opportunity),
         history: rows.map((r) => ({
             id: r.id,
+            role: r.role,
             kind: r.kind,
             from: brief(r.fromUser),
             to: brief(r.toUser),

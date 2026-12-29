@@ -215,7 +215,7 @@ const requestInclude = () => [
     {
         model: Opportunity,
         as: "opportunity",
-        attributes: ["id", "number", "customerLegalName", "customerTradingName", "siteLine1", "siteSuburb", "siteState", "sitePostcode"],
+        attributes: ["id", "number", "leadNumber", "customerLegalName", "customerTradingName", "siteLine1", "siteSuburb", "siteState", "sitePostcode"],
     },
     { model: CollaborationSiteVisit, as: "siteVisit" },
     { model: User, as: "createdBy", attributes: ["id", "name"] },

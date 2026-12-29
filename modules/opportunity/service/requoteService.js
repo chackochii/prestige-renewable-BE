@@ -25,6 +25,7 @@ import { parseId } from "../../../utils/ids.js";
 import { multiLine, oneLine } from "../../../utils/text.js";
 import { notify } from "../../notification/service/notificationService.js";
 import { assertAssignable, recordSystemEvent } from "./leadWorkflowService.js";
+import { assertMayChangePerson, recordAssignment } from "./leadAssignmentService.js";
 import { customerLabel } from "./opportunityPeople.js";
 import { LIVE_STATUSES } from "../model/proposal.js";
 
@@ -163,7 +164,10 @@ export const requestRequote = async (id, payload = {}, actor) => {
     const estimatorId = isBlank(payload.estimatorId) ? opportunity.estimatorId : payload.estimatorId;
     if (isBlank(estimatorId)) throw httpError(400, "Pick the estimator to assign the re-quote to");
     const estimator = await assertAssignable(estimatorId, opportunity, "estimator");
-    const estimatorChanged = opportunity.estimatorId !== estimator.id;
+    const previousEstimatorId = opportunity.estimatorId ?? null;
+    const estimatorChanged = previousEstimatorId !== estimator.id;
+    // Sending the re-quote to a different estimator is a reassignment like any other: the Business Owner's call.
+    if (estimatorChanged) await assertMayChangePerson(opportunity, "estimator", estimator.id, actor);
 
     const now = new Date();
     const slaDays = Number(unit?.slaDays?.[ESTIMATION_STAGE] ?? 0);
@@ -211,7 +215,10 @@ export const requestRequote = async (id, payload = {}, actor) => {
     });
 
     const said = customer.customerMessage ? ` Customer's message: "${customer.customerMessage}"` : "";
-    if (estimatorChanged) await recordSystemEvent(opportunity, `Estimator assigned: ${estimator.name}`, actor);
+    if (estimatorChanged) {
+        await recordSystemEvent(opportunity, `Estimator assigned: ${estimator.name}`, actor);
+        await recordAssignment(opportunity, { role: "estimator", fromId: previousEstimatorId, toId: estimator.id, reason: "Re-quote sent to a different estimator" }, actor);
+    }
     await recordSystemEvent(
         opportunity,
         `Sent back to Estimation for a re-quote (round ${requote.round})${latest ? ` of proposal ${latest.number}` : ""} — assigned to ${estimator.name}.${said} Comments for the estimator: ${comments}`.slice(0, 5000),

@@ -175,3 +175,14 @@ export const disabledPageCodesByUnit = async () => {
     }
     return byUnit;
 };
+
+// Whether one unit runs one page (no override means on). Used by public links
+// that feed a page, so a link stops working when its page is switched off.
+export const isPageEnabledForUnit = async (businessUnitId, pageCode) => {
+    const override = await BusinessUnitPage.findOne({
+        where: { businessUnitId },
+        include: [{ model: AppPage, as: "page", where: { code: pageCode }, attributes: [] }],
+        attributes: ["enabled"],
+    });
+    return override ? override.enabled !== false : true;
+};

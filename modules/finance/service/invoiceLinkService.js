@@ -12,6 +12,7 @@ import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService
 import { assignedUserIds, customerLabel } from "../../opportunity/service/opportunityPeople.js";
 import { RECEIPT_METHODS } from "../model/customerPayment.js";
 import { httpError, isBlank, optionalText, optionalLongText, money, oneOf, today, round2 } from "../../equipment/service/shared.js";
+import { invoiceLabel } from "../invoiceNumber.js";
 import { calendarDate } from "./invoiceRules.js";
 import { addReceipt, getPayment, loadPayment, receivedOf, statusOf } from "./customerPaymentService.js";
 
@@ -86,7 +87,7 @@ const presentPublic = (row) => {
     const amountInc = round2(row.amountInc);
     const submission = row.submission;
     return {
-        number: row.invoiceNumber || `INV-${row.id}`,
+        number: invoiceLabel(row, opportunity.number),
         date: row.createdAt,
         dueAt: row.dueAt ?? null,
         jobNumber: opportunity.number,
@@ -160,7 +161,7 @@ export const acceptPublicInvoice = async (token, payload = {}) => {
         return { acceptance: { name, at: new Date().toISOString() } };
     });
     if (accepted) {
-        const number = row.invoiceNumber || `INV-${row.id}`;
+        const number = invoiceLabel(row, row.opportunity.number);
         await tellOffice(row, "customer_payment.accepted", `${name} accepted invoice ${number}`, `${customerLabel(row.opportunity)} accepted ${number} (${fmt(row.amountInc)}).`, `invoice-accepted:${row.id}:${round2(row.amountInc)}`);
     }
     return getPublicInvoice(token);
@@ -196,7 +197,7 @@ export const submitPublicReceipt = async (token, file, payload = {}) => {
         await removeDocument(row.opportunityId, saved.id).catch(() => {}); // nothing points at it
         throw err;
     }
-    const number = row.invoiceNumber || `INV-${row.id}`;
+    const number = invoiceLabel(row, row.opportunity.number);
     await tellOffice(row, "customer_payment.receipt_submitted", `receipt for ${number} to check`, `${customerLabel(row.opportunity)} says they paid ${fmt(amount)} against ${number}. Check it, then approve or reject.`, `invoice-receipt:${submission.id}`);
     return getPublicInvoice(token);
 };

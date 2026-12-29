@@ -15,6 +15,7 @@ import * as construction from "../modules/construction/controller/constructionCo
 import * as proposal from "../modules/opportunity/controller/proposalController.js";
 import * as invoice from "../modules/finance/controller/customerPaymentController.js";
 import * as opportunity from "../modules/opportunity/controller/opportunityController.js";
+import { getReferralLinkInfo, postReferralLink } from "../modules/referrer/controller/referrerController.js";
 import rateLimit from "../middleware/rateLimit.js";
 import { uploadSingleFile } from "../middleware/upload.js";
 import { errorResponse } from "../utils/apiResponse.js";
@@ -43,6 +44,14 @@ router.post(
 // Which logo the enquiry page shows for its link: the brand of the unit the
 // lead would land in, resolved as a submission is. Read once per page load.
 router.get("/leads/brand", rateLimit({ name: "public-lead-brand", windowMs: 15 * 60 * 1000, max: 60 }), getPublicFormBrand); // ?unit=PRS → { businessUnit, brand }
+
+// ---- Shared referral link ---------------------------------------------------
+// One link for the business (/refer?unit=SYD): someone names the people they
+// would like to refer, and each lands in the Referrals page's list as "new".
+// No token: anyone with the link may send, so the body cap, a tight rate limit
+// and the honeypot keep junk down. Refused while the unit's Referrals page is off.
+router.get("/referrals/link", rateLimit({ name: "public-referral-link", windowMs: 15 * 60 * 1000, max: 60 }), getReferralLinkInfo); // ?unit=SYD → { businessUnit, brand }
+router.post("/referrals", bodySizeGuard, rateLimit({ name: "public-referral", windowMs: 15 * 60 * 1000, max: 5 }), postReferralLink); // { referrerName, referrerPhone, referrerEmail?, referrerIsCustomer?, people: [{ name, phone?, email?, note? }], consent, businessUnit?, website? } → { received }
 
 // ---- Site-visit form --------------------------------------------------------
 // The link a coordinator hands to whoever attends a visit. The token in the

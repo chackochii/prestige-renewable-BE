@@ -128,7 +128,7 @@ export const getQuote = async (id) => {
     return quote ? presentQuote(quote, opportunity) : null;
 };
 
-const quoteNumberFor = (opportunity) => opportunity.number.replace(/^([A-Z0-9]+)-/, "$1-Q-");
+const quoteNumberFor = (opportunity) => (opportunity.leadNumber || opportunity.number).replace(/^([A-Z0-9]+)-/, "$1-Q-"); // from the lead number, whatever the job is called now
 
 /** Creates the quote (idempotent — an existing quote is returned as is). */
 export const createQuote = async (id, actor) => {
@@ -550,7 +550,7 @@ export const createUploadedVersion = async (id, payload = {}, actor) => {
         if (!quote) {
             const unit = await BusinessUnit.findByPk(opportunity.businessUnitId, { attributes: ["id", "timezone"], transaction });
             quote = await Quote.create(
-                { opportunityId: opportunity.id, quoteNumber: opportunity.number.replace(/^([A-Z0-9]+)-/, "$1-Q-"), quoteDate: unitDate(unit), createdById: actor?.id ?? null },
+                { opportunityId: opportunity.id, quoteNumber: quoteNumberFor(opportunity), quoteDate: unitDate(unit), createdById: actor?.id ?? null },
                 { transaction }
             );
         }

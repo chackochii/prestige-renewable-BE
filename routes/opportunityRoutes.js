@@ -215,12 +215,13 @@ router.post("/:id/documents", requireAnyPermission("leads.update", "estimation.u
 router.delete("/:id/documents/:docId", requireAnyPermission("leads.update", "estimation.update"), deleteDocument);
 
 // Role assignments — discrete, audited actions (each writes a history entry).
-// A lead already assigned cannot be moved to another representative except by
-// an authorised user (leads.approve) — 409 "This lead has already been
-// assigned to …" otherwise. Every change is kept in the assignment trail.
+// A salesperson, estimator or coordinator who is already set cannot be changed
+// except by the Business Owner (leads.reassign) — 409 "This lead has already
+// been assigned to …" otherwise. Every change is kept in the assignment trail.
 router.post("/:id/assign-salesperson", write, setSalesperson); // { salespersonId | null, reason? }
-router.post("/:id/reassign-salesperson", requirePermission("leads.approve"), leadManagement.reassign); // { salespersonId, reason } — the deliberate transfer
-router.get("/:id/assignments", readAny, leadManagement.assignments); // → { current, assignedAt, history: [{ kind, from, to, by, reason, at }] }
+router.post("/:id/reassign-salesperson", requirePermission("leads.reassign"), leadManagement.reassign); // { salespersonId, reason } — the deliberate transfer
+router.post("/:id/reassign", requirePermission("leads.reassign"), leadManagement.reassignPerson); // { role: salesperson|estimator|coordinator, userId, reason } — the Business Owner moves a job to someone else
+router.get("/:id/assignments", requirePermission("leads.reassign"), leadManagement.assignments); // (Business Owner and ADM only, like the box on the job page that shows it) → { current, assignedAt, people: { salesperson|estimator|coordinator: { user, assignedAt } }, locked, history: [{ role, kind, from, to, by, reason, at }] }
 router.post("/:id/assign-estimator", write, setEstimator); // { estimatorId }
 // Shared by the lead pack and the estimation screen.
 router.post("/:id/assign-coordinator", requireAnyPermission("leads.update", "estimation.update"), setCoordinator); // { operationalCoordinatorId }

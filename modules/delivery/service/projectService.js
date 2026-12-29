@@ -247,6 +247,20 @@ const resolveLoan = async (value, opportunityId) => {
 };
 
 /**
+ * The record is known by its job number from the moment the job is opened (approvals to close), and
+ * keeps the lead number it started with in leadNumber. Done inside the transaction that makes the
+ * project, so a record never has a project without its number. Returns the lead number.
+ */
+const takeJobNumber = async (opportunity, code, transaction) => {
+    const leadNumber = opportunity.leadNumber || opportunity.number;
+    if (opportunity.number === code && opportunity.leadNumber) return leadNumber;
+    await Opportunity.update({ number: code, leadNumber }, { where: { id: opportunity.id }, transaction, validate: false });
+    opportunity.setDataValue("number", code);
+    opportunity.setDataValue("leadNumber", leadNumber);
+    return leadNumber;
+};
+
+/**
  * Creates the project for an opportunity if it has none (idempotent). Called
  * when the customer accepts the proposal; failures are logged, never thrown,
  * so an acceptance is never refused over the project record.
@@ -254,7 +268,10 @@ const resolveLoan = async (value, opportunityId) => {
 export const ensureProjectFor = async (opportunity, actor = null, { paymentType = null, signedAt = null } = {}) => {
     try {
         const existing = await Project.findOne({ where: { opportunityId: opportunity.id } });
-        if (existing) return existing;
+        if (existing) {
+            if (opportunity.number !== existing.code) await takeJobNumber(opportunity, existing.code); // a job opened before its number moved
+            return existing;
+        }
         const unit = await BusinessUnit.findByPk(opportunity.businessUnitId);
         if (!unit) return null;
         const loan = await LoanRequest.findOne({
@@ -265,7 +282,7 @@ export const ensureProjectFor = async (opportunity, actor = null, { paymentType 
             await lockProjectNumbering(unit, transaction);
             const again = await Project.findOne({ where: { opportunityId: opportunity.id }, transaction });
             if (again) return again;
-            return Project.create(
+            const created = await Project.create(
                 {
                     opportunityId: opportunity.id,
                     businessUnitId: opportunity.businessUnitId,
@@ -281,8 +298,10 @@ export const ensureProjectFor = async (opportunity, actor = null, { paymentType 
                 },
                 { transaction }
             );
+            await takeJobNumber(opportunity, created.code, transaction);
+            return created;
         });
-        await recordSystemEvent(opportunity, `Project ${row.code} opened (${row.paymentType}).`, actor);
+        await recordSystemEvent(opportunity, `Project ${row.code} opened (${row.paymentType}). The job is now known by ${row.code}; its lead number was ${opportunity.leadNumber}.`, actor);
         await recordActivity({
             actor, source: actor ? null : "system", businessUnitId: row.businessUnitId, entityType: "project", entityId: row.id, entityLabel: row.code,
             action: "created", meta: { opportunity: opportunity.number, paymentType: row.paymentType, auto: true },
@@ -307,7 +326,7 @@ export const createProject = async (payload = {}, actor, ctx) => {
     if (Number.isNaN(signedAt.getTime())) throw httpError(400, "signedAt must be a date");
     const row = await sequelize.transaction(async (transaction) => {
         await lockProjectNumbering(unit, transaction);
-        return Project.create(
+        const created = await Project.create(
             {
                 opportunityId: opportunity.id,
                 businessUnitId: opportunity.businessUnitId,
@@ -324,8 +343,10 @@ export const createProject = async (payload = {}, actor, ctx) => {
             },
             { transaction }
         );
+        await takeJobNumber(opportunity, created.code, transaction);
+        return created;
     });
-    await recordSystemEvent(opportunity, `Project ${row.code} opened (${row.paymentType})${actor?.name ? ` by ${actor.name}` : ""}.`, actor);
+    await recordSystemEvent(opportunity, `Project ${row.code} opened (${row.paymentType})${actor?.name ? ` by ${actor.name}` : ""}. The job is now known by ${row.code}; its lead number was ${opportunity.leadNumber}.`, actor);
     await recordActivity({ actor, ctx, businessUnitId: row.businessUnitId, entityType: "project", entityId: row.id, entityLabel: row.code, action: "created", meta: { opportunity: opportunity.number, paymentType: row.paymentType } });
     return getProject(row.id, actor);
 };

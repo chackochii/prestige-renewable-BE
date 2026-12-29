@@ -108,14 +108,14 @@ const safeFileName = (name) => {
 export const extensionOf = (name) => path.extname(String(name || "")).slice(1).toLowerCase();
 
 /**
- * The lead's folder in the Space: its number, e.g. "SYD-26-0001", so every file
- * and photo of one job sits together. Request files and site-visit photos go
+ * The lead's folder in the Space: its lead number, e.g. "SYD-26-0001" (not the job number the
+ * record takes on acceptance, so the folder never changes), so every file and photo of one job sits together. Request files and site-visit photos go
  * in subfolders of it (requests/, site-visit/). Numbers are never reused — a
  * deleted record keeps its own — so a folder only ever holds one job's files.
  * Files stored before this keep their old keys (opportunities/<id>/…).
  */
 export const leadFolder = (opportunity) =>
-    String(opportunity?.number || "").trim().replace(/[^A-Za-z0-9_-]+/g, "_") || `opportunity-${opportunity?.id}`;
+    String(opportunity?.leadNumber || opportunity?.number || "").trim().replace(/[^A-Za-z0-9_-]+/g, "_") || `opportunity-${opportunity?.id}`;
 
 const loadOpportunity = async (id) => {
     const opportunity = await Opportunity.findByPk(parseId(id, "opportunity id"));

@@ -1,7 +1,7 @@
-// Lead management (assignment trail, reassignment, duplicate check, intake)
+// Lead management (assignment trail, reassigning the salesperson, estimator or coordinator, duplicate check, intake)
 // and quote approval endpoints.
 import { getOpportunity } from "../service/opportunityService.js";
-import { reassignSalesperson } from "../service/leadWorkflowService.js";
+import { reassignPerson as reassignJobPerson, reassignSalesperson } from "../service/leadWorkflowService.js";
 import { findDuplicateLeads, listAssignments } from "../service/leadAssignmentService.js";
 import { intakeLead } from "../service/leadIntakeService.js";
 import * as quoteApprovals from "../service/quoteApprovalService.js";
@@ -38,6 +38,12 @@ export const assignments = asyncHandler(async (req, res) => {
 
 export const reassign = asyncHandler(async (req, res) => {
     await reassignSalesperson(req.params.id, req.body, req.user, req.activity);
+
+    successResponse(res, { data: await getOpportunity(req.params.id) });
+});
+
+export const reassignPerson = asyncHandler(async (req, res) => {
+    await reassignJobPerson(req.params.id, req.body, req.user, req.activity);
 
     successResponse(res, { data: await getOpportunity(req.params.id) });
 });

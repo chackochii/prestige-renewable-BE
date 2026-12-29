@@ -96,6 +96,8 @@ export const NOTIFICATION_EVENTS = {
 
     // Lead assignment (modules/opportunity/service/leadAssignmentService).
     "assignment.salesperson.reassigned": { label: "A lead was reassigned away from you", priority: "high" },
+    "assignment.estimator.reassigned": { label: "A job was moved to another estimator", priority: "high" },
+    "assignment.coordinator.reassigned": { label: "A job was moved to another operations coordinator", priority: "high" },
 
     // Quote approval by a Senior Sales Representative (quoteApprovalService).
     "quote_approval.requested": { label: "Quote waiting for your approval", priority: "high" },

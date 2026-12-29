@@ -1,7 +1,7 @@
 import { Router } from "express";
-import { getAll, getClientReferrals, getNetwork } from "../modules/referrer/controller/referrerController.js";
+import { getAll, getClientReferral, getClientReferrals, getNetwork, updateClientReferralStatus } from "../modules/referrer/controller/referrerController.js";
 import tokenValidator from "../middleware/tokenValidator.js";
-import requirePermission from "../middleware/requirePermission.js";
+import requirePermission, { requireAnyPermission } from "../middleware/requirePermission.js";
 import { requireUnitAccess } from "../middleware/requireUnitAccess.js";
 
 const router = Router();
@@ -32,6 +32,20 @@ router.get(
     requirePermission("leads.read"),
     requireUnitAccess((req) => req.query.businessUnitId),
     getClientReferrals,
-); // ?businessUnitId=&search=&page=&pageSize= → [{ name, phone, email, note, client: { name, number, … } }] + total, clients, page, pageSize
+); // ?businessUnitId=&search=&status=&kind=feedback|link&page=&pageSize= → [{ id, kind, name, phone, email, note, client | referrer, status, lead, … }] + total, clients, viaLink, page, pageSize
+
+// One referred person, by id ("fb-<job id>-<position>" or "link-<id>"): the New Lead page fills
+// itself in from it. The unit is checked in the service, from the person's own record.
+router.get("/client-referrals/:ref", tokenValidator, requirePermission("page.referrers.view"), requirePermission("leads.read"), getClientReferral);
+// Follow-up status (new, contacted, lead, not_interested). Working through referrals is
+// lead-capture work: anyone who may create leads (Create lead already marks the person) or
+// update them may set it. The page's own permission too.
+router.patch(
+    "/client-referrals/:ref/status",
+    tokenValidator,
+    requirePermission("page.referrers.view"),
+    requireAnyPermission("leads.create", "leads.update"),
+    updateClientReferralStatus,
+); // { status } → the person
 
 export default router;
