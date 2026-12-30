@@ -15,7 +15,9 @@ const { PurchaseOrder, PurchaseOrderJob, StockReservation, StockMovement, StockL
 /** Stages whose BOQ is still being supplied: procurement & delivery, construction. */
 export const SUPPLY_STAGES = [6, 7];
 /** An order that may still bring goods: anything not fully received. */
-export const OPEN_PO_STATUSES = ["draft", "sent", "confirmed", "scheduled"];
+export const OPEN_PO_STATUSES = ["draft", "quote_requested", "quote_received", "sent", "confirmed", "scheduled"];
+// Not yet sent to the supplier as a purchase order: the quote request stages.
+export const UNSENT_PO_STATUSES = ["draft", "quote_requested", "quote_received"];
 
 const qtyOf = (value) => Number(value) || 0;
 

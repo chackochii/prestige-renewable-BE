@@ -10,6 +10,7 @@ import { Router } from "express";
 import * as inventory from "../modules/inventory/controller/inventoryController.js";
 import tokenValidator from "../middleware/tokenValidator.js";
 import requirePermission from "../middleware/requirePermission.js";
+import { uploadSingleFile } from "../middleware/upload.js";
 import { requireUnitAccess } from "../middleware/requireUnitAccess.js";
 
 const router = Router();
@@ -63,9 +64,14 @@ router.get("/purchase-orders", read, unitInQuery, inventory.listOrders); // ?bus
 router.post("/purchase-orders", create, unitInBody, inventory.createOrder); // { businessUnitId, supplierId, lines: [{ productId, quantity, unitCost?, allocations? }], warehouseId? | deliveryOpportunityId?, eta?, notes? }
 router.get("/purchase-orders/:id", read, inventory.getOrder);
 router.patch("/purchase-orders/:id", write, inventory.updateOrder); // drafts only; a change takes the approval away
-router.delete("/purchase-orders/:id", remove, inventory.deleteOrder); // drafts only
+router.delete("/purchase-orders/:id", remove, inventory.deleteOrder); // before it is sent as a purchase order (quote stages)
 router.post("/purchase-orders/:id/approve", approve, inventory.approveOrder); // not by its creator
-router.post("/purchase-orders/:id/send", write, inventory.sendOrder); // approved + every job cleared
+router.post("/purchase-orders/:id/request-quote", write, inventory.requestQuote); // a draft → quote_requested (the screen opens the email asking for prices)
+router.post("/purchase-orders/:id/quote", write, inventory.recordQuote); // { lines: [{ lineId, quantity, unitCost }], extras?, supplierQuoteRef? } → quote_received, awaiting approval
+router.post("/purchase-orders/:id/quote-file", write, uploadSingleFile, inventory.uploadQuoteFile); // multipart: file (the supplier's quote), before the PO is sent
+router.get("/purchase-orders/:id/quote-file", read, inventory.quoteFile);
+router.delete("/purchase-orders/:id/quote-file", write, inventory.removeQuoteFile);
+router.post("/purchase-orders/:id/send", write, inventory.sendOrder); // the priced order: quote recorded + approved + every job cleared
 router.post("/purchase-orders/:id/reopen", write, inventory.reopenOrder); // a rejected order back to a draft, to change and send again
 router.post("/purchase-orders/:id/link", write, inventory.orderLink); // the supplier's link, to email a sent order again → the order + linkToken
 router.post("/purchase-orders/:id/status", write, inventory.orderStatus); // { status: confirmed | scheduled, scheduledFor?, eta?, reviewed? }

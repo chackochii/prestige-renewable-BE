@@ -131,12 +131,12 @@ router.post("/crew-form/:token/bills", crewFormUpload, construction.requireFormU
 router.delete("/crew-form/:token/bills/:billId", crewFormSave, construction.removeFormBill); // → { files } of its section
 router.post("/crew-form/:token/submit", bodySizeGuard, crewFormSubmit, construction.submitForm); // { name } → the form, submitted
 
-// The customer's date picker (Construction → Crew & dates): the days they can
-// do for the install. A signed token for one job; they can change their answer
-// until the crew is booked.
+// The customer's install dates (Construction → Crew & dates): the dates the
+// office offers. The customer can only accept them, or reject them with a reason.
+// A signed token for one job; one answer per offer.
 const datesSubmit = rateLimit({ name: "customer-dates", windowMs: 15 * 60 * 1000, max: 20, key: (req) => `customer-dates:${req.params.token}` });
-router.get("/customer-dates/:token", proposalRead, construction.publicDates); // → { number, firstName, site, state, days, picked, booked, business }
-router.post("/customer-dates/:token", bodySizeGuard, datesSubmit, construction.submitDates); // { name, slots: [{ date, time }] } → the same, answered
+router.get("/customer-dates/:token", proposalRead, construction.publicDates); // → { number, firstName, site, business, state: none|offered|accepted|rejected|booked|closed, offer: { id, days }, answer, booked }
+router.post("/customer-dates/:token", bodySizeGuard, datesSubmit, construction.submitDates); // { offerId, answer: accept|reject, name, reason? (needed to reject) } → the same, answered
 
 // The customer's invoice, from the link in the email that carried it: they
 // accept it and upload their payment receipt for the office to check.

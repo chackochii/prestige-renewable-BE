@@ -1,3 +1,4 @@
+import { pipeline } from "node:stream/promises";
 import asyncHandler from "../../../utils/asyncHandler.js";
 import { successResponse } from "../../../utils/apiResponse.js";
 import { userHasPermission } from "../../role/service/roleService.js";
@@ -133,6 +134,43 @@ export const sendOrder = asyncHandler(async (req, res) => {
     successResponse(res, { data: await orders.sendOrder(req.params.id, req.body, req.user) });
 });
 
+// ---- The quote request and the supplier's quote ----
+
+export const requestQuote = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await orders.requestQuote(req.params.id, req.user) });
+});
+
+export const recordQuote = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await orders.recordQuote(req.params.id, req.body, req.user) });
+});
+
+export const uploadQuoteFile = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await orders.uploadQuoteFile(req.params.id, req.file, req.user) });
+});
+
+export const removeQuoteFile = asyncHandler(async (req, res) => {
+    successResponse(res, { data: await orders.removeQuoteFile(req.params.id, req.user) });
+});
+
+// The file itself: a PDF or photo opens in the browser, anything else downloads.
+export const quoteFile = asyncHandler(async (req, res) => {
+    const { name, mime, file } = await orders.getQuoteFile(req.params.id, req.user);
+    const inline = /^(image\/|application\/pdf$)/.test(mime) && req.query.download !== "1";
+    res.set({
+        "Content-Type": mime,
+        "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
+        "Cache-Control": "private, max-age=300",
+        ...(file.size !== undefined ? { "Content-Length": String(file.size) } : {}),
+    });
+    try {
+        await pipeline(file.body, res);
+    } catch (err) {
+        if (err.code !== "ERR_STREAM_PREMATURE_CLOSE") throw err;
+    }
+});
+
 // The supplier's link (no sign-in): the token is the whole authority.
 export const publicOrder = asyncHandler(async (req, res) => {
     res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
@@ -145,7 +183,7 @@ export const respondOrder = asyncHandler(async (req, res) => {
 });
 
 export const reopenOrder = asyncHandler(async (req, res) => {
-    successResponse(res, { data: await orders.reopenOrder(req.params.id, req.user) });
+    successResponse(res, { data: await orders.reopenOrder(req.params.id, req.user, req.body) });
 });
 
 export const orderLink = asyncHandler(async (req, res) => {

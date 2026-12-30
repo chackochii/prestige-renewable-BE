@@ -2,12 +2,15 @@
 // scheduling steps that touch the crew calendar:
 //   1. crew availability  - which crew is free (the calendar: modules/crew;
 //                           construction only reads it)
-//   2. customer dates     - the days the customer can do, told to the office or
-//                           picked by the customer (customerDatesService)
-//   3. lock crew & date   - the crew's days, held on the calendar for this job
-//                           (crew_bookings), on the customer's days
-// The record keeps what the screens fill in; the customer's days and the lock
-// are written only through their own calls, so they are always checked.
+//   2. customer dates     - the office books the crew on the dates it wants
+//                           (offerDates: the days are held on the calendar), the
+//                           customer accepts or rejects them with a reason
+//                           (customerDatesService, dateOffers.js)
+//   3. lock crew & date   - once the customer has accepted, the office locks the
+//                           crew and dates in (lockSchedule); a rejection frees
+//                           the held days again
+// The record keeps what the screens fill in; the offers, the customer's answers
+// and the lock are written only through their own calls, so they are always checked.
 import { isDeepStrictEqual } from "node:util";
 import { Op } from "sequelize";
 import crypto from "node:crypto";
@@ -16,8 +19,11 @@ import { parseId } from "../../../utils/ids.js";
 import { unitDate } from "../../../utils/unitTime.js";
 import { oneLine } from "../../../utils/text.js";
 import { canAccessUnit } from "../../../utils/unitScope.js";
-import { FREE_PARTS, PART_OF_TIME, STATE_WORDS, covers, partsOf } from "../../crew/availability.js";
+import { STATE_WORDS, covers, partsOf } from "../../crew/availability.js";
+import { addOffer, currentOffer, daysOfBookings, lockProblem, newOffer, withdrawStanding } from "../dateOffers.js";
 import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService.js";
+import { destroyDocuments, removeStoredFiles } from "../../opportunity/service/leadAttachmentService.js";
+import { checkPhotoSave } from "../photoRules.js";
 
 const { BusinessUnit, ConstructionJob, Crew, CrewBooking, CrewDay, Opportunity, sequelize } = db;
 
@@ -27,7 +33,7 @@ export const EMPTY_RECORD = { electricalContractor: "", civilContractor: "", ins
 // What the client may set on the record directly; the install window comes from the lock.
 const SETTABLE = ["electricalContractor", "civilContractor", "variations"];
 // Keys of a task that only the server writes (checked first), kept when a task is saved.
-const SERVER_OWNED = { customer_slots: ["slots", "source", "confirmedId", "confirmedAt", "confirmedBy", "offeredAt", "offeredBy", "linkSalt", "linkSentAt", "linkSentBy", "linkSentById", "linkTo", "sends"], lock_crew: ["lockedAt", "lockedBy"],
+const SERVER_OWNED = { customer_slots: ["offers", "slots", "source", "confirmedId", "confirmedAt", "confirmedBy", "offeredAt", "offeredBy", "linkSalt", "linkSentAt", "linkSentBy", "linkSentById", "linkTo", "sends"], lock_crew: ["lockedAt", "lockedBy"],
     // The pre-start pack: who it went to, the link, and what the crew approved (preStartService).
     prestart_pack: ["crewId", "crewName", "phone", "sentAt", "sentBy", "sentById", "linkSalt", "crew", "submittedAt"],
     // Documents shared with the client: when, how and to whom, and the link (docShareService).
@@ -101,81 +107,6 @@ const bookingsOf = async (opportunityId, { transaction = null } = {}) => {
     return rows.map((r) => ({ id: `d${r.id}`, crewId: r.crewId, name: r.crew?.name ?? "", type: r.crew?.type ?? "internal", date: r.day, part: r.part }));
 };
 
-/**
- * The crews picked for the job in step 1, Crew availability (a job can have several; a record from before that
- * holds one internal and one external id): [crew id]. Empty when none is picked yet, or only an outside team that
- * is not on the crew list was named.
- */
-export const crewIdsOf = (record) => {
-    const t = record?.tasks?.crew_availability;
-    const ids = Array.isArray(t?.crewIds) ? t.crewIds : [t?.crewId, t?.externalCrewId];
-    return [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
-};
-
-/**
- * Of the crews picked for the job, the ones that can still work it: active and in the job's unit. When crews were
- * picked but none of them can (switched off, or moved to another unit), nothing is bookable until another crew is
- * picked - `noneLeft` says so, so callers can say "pick another crew" instead of "not free".
- */
-export const pickedCrewsOf = async (businessUnitId, record, transaction = null) => {
-    const ids = crewIdsOf(record);
-    if (!ids.length) return { ids, active: [], noneLeft: false };
-    const crews = await Crew.findAll({ where: { id: { [Op.in]: ids } }, attributes: ["id", "isActive", "businessUnitId"], transaction });
-    const active = crews.filter((c) => c.isActive && c.businessUnitId === businessUnitId).map((c) => c.id);
-    return { ids, active, noneLeft: active.length === 0 };
-};
-
-export const NO_PICKED_CREW_LEFT =
-    "None of the crews picked for this job can work any more (switched off, or moved to another business unit). Pick another crew in step 1 (Crew availability), then record the dates.";
-
-/**
- * For each slot { date, time? } → the active crews of the unit that can be booked then: the crew marked
- * itself free on that day (all day, or the half the slot needs) and no other job has taken that time.
- * A slot with no time (a day) counts a crew with any free half. Time held by `ownJob` counts as free.
- * Each crew says how much of the day is open: free = "full" | "first" | "second".
- * `crewIds` narrows it to the crews picked for the job: a crew that is free all day elsewhere in the unit
- * does not make a half-day the job's own crew cannot do look bookable. Without it every active crew counts.
- */
-export const freeCrewsFor = async (businessUnitId, slots, { ownJob = null, crewIds = null, transaction = null } = {}) => {
-    const crews = await Crew.findAll({
-        where: { businessUnitId, isActive: true, ...(crewIds?.length ? { id: { [Op.in]: crewIds } } : {}) },
-        order: [["type", "DESC"], ["name", "ASC"]],
-        transaction,
-    });
-    const dates = [...new Set(slots.map((s) => s.date))];
-    const ids = crews.map((c) => c.id);
-    const where = { crewId: { [Op.in]: ids }, day: { [Op.in]: dates } };
-    const marks = ids.length && dates.length ? await CrewDay.findAll({ where, attributes: ["crewId", "day", "state"], raw: true, transaction }) : [];
-    const booked = ids.length && dates.length ? await CrewBooking.findAll({ where, attributes: ["crewId", "day", "part", "opportunityId"], raw: true, transaction }) : [];
-    const markOf = new Map(marks.map((m) => [`${m.crewId}:${m.day}`, m.state]));
-    const taken = new Map(); // crew:day → the halves other jobs hold
-    for (const b of booked) {
-        if (ownJob !== null && b.opportunityId === ownJob) continue;
-        const key = `${b.crewId}:${b.day}`;
-        taken.set(key, new Set([...(taken.get(key) ?? []), ...partsOf(b.part)]));
-    }
-    return slots.map((slot) => {
-        const need = PART_OF_TIME[slot.time] ?? null;
-        const out = [];
-        for (const c of crews) {
-            const key = `${c.id}:${slot.date}`;
-            const open = (FREE_PARTS[markOf.get(key)] ?? []).filter((p) => !taken.get(key)?.has(p));
-            if (!open.length || (need && !open.includes(need))) continue;
-            out.push({ id: c.id, name: c.name, type: c.type, free: open.length === 2 ? "full" : open[0] });
-        }
-        return out;
-    });
-};
-
-/**
- * The half-days the customer can do, from the customer_slots task. A record from before these were kept
- * holds the slots that were offered and the one confirmed: only that one counts.
- */
-export const availabilityOf = (task) => {
-    const slots = task?.slots ?? [];
-    return task?.source ? slots : slots.filter((s) => s.id === task?.confirmedId);
-};
-
 /** The record without the secrets that make the crew links (the salts), for the screens. */
 export const withoutSalt = (record) => {
     const tasks = { ...record.tasks };
@@ -202,18 +133,15 @@ export const withoutSalt = (record) => {
 
 export const present = async (row, opportunity) => {
     const record = { ...EMPTY_RECORD, ...(row?.record ?? {}) };
-    const slots = record.tasks?.customer_slots?.slots ?? [];
-    const free = slots.length ? await freeCrewsFor(opportunity.businessUnitId, slots, { ownJob: opportunity.id, crewIds: crewIdsOf(record) }) : [];
     return {
         opportunityId: opportunity.id,
         record: { ...withoutSalt(record), crew: await bookingsOf(opportunity.id) },
-        slotCrews: Object.fromEntries(slots.map((s, i) => [s.id, free[i]])), // the crews bookable on each of the customer's days, as of now
         version: row?.version ?? 0,
         updatedAt: row?.updatedAt ?? null,
     };
 };
 
-/** The job's construction record (an empty one until something is saved), its booked crew days and the crews bookable on each of the customer's days. */
+/** The job's construction record (an empty one until something is saved) and its booked crew days. */
 export const getConstruction = async (opportunityId, actor) => {
     const opportunity = await loadJobOpportunity(opportunityId, actor);
     const row = await ConstructionJob.findOne({ where: { opportunityId: opportunity.id } });
@@ -246,12 +174,14 @@ export const saveRecord = async (row, next, actor, transaction) => {
  * { set?: { electricalContractor?, civilContractor?, variations? }, tasks?: { [taskKey]: {…} }, base?: { [key]: revision } } → the record.
  * base names the revision (record.revs) each sent key was edited from; if any has moved on since, nothing is saved (409).
  * A task sent replaces that task, except the keys only the server writes (the customer's days, the lock), which stay as they are.
+ * The photos follow photoRules.js; a construction photo the save takes off the record has its document and its stored file deleted.
  */
 export const saveConstruction = async (opportunityId, body = {}, actor) => {
     const opportunity = await loadJobOpportunity(opportunityId, actor);
     const set = body.set && typeof body.set === "object" ? body.set : {};
     const tasks = body.tasks && typeof body.tasks === "object" && !Array.isArray(body.tasks) ? body.tasks : {};
     if (!Object.keys(set).length && !Object.keys(tasks).length) throw httpError(400, "Nothing to save");
+    let goneFiles = [];
     const row = await sequelize.transaction(async (transaction) => {
         const current = await rowFor(opportunity, { transaction, lock: true });
         const base = body.base && typeof body.base === "object" ? body.base : {};
@@ -291,25 +221,33 @@ export const saveConstruction = async (opportunityId, body = {}, actor) => {
             }
             record.tasks[key] = next;
         }
+        const photos = checkPhotoSave(current.record.tasks ?? {}, record.tasks, Object.keys(tasks));
+        if (photos.message) throw httpError(photos.status, photos.message);
         await saveRecord(current, record, actor, transaction);
+        goneFiles = await destroyDocuments(opportunity.id, photos.removedIds, { category: "construction_photo", transaction });
         return current;
     });
+    // The files go once the record no longer points at them; one that fails is logged and left behind.
+    if (goneFiles.length) await removeStoredFiles(goneFiles);
     return present(row, opportunity);
 };
 
-// ---- 3. lock crew & date ---------------------------------------------------
-// (2, the customer's days, is customerDatesService.)
+// ---- 2 and 3. offer the dates, lock the crew & date ----------------------------
+// (The customer's answer to the offer is customerDatesService.)
 
 const PARTS = ["full", "first", "second"];
+const offerId = () => `o${crypto.randomBytes(5).toString("hex")}`;
 
 /**
  * { electricalContractor?, civilContractor?, bookings: [{ crewId, date, part }] }
- * → the crew's days held on the calendar for this job (replacing what it held); the install window runs
- * from the first of them to the last.
- * A new day must be today or later, one the customer can do, and one the crew marked itself free for with that time not taken by another job; a day this
- * job already holds unchanged is kept as it is. Every day that cannot be booked is listed together.
+ * → the crew's days held on the calendar for this job (replacing what it held), and a new offer of those
+ * dates to the customer, who can only accept or reject it. An offer still waiting, or accepted but not
+ * locked, is replaced by the new one; the customer's link stays the same.
+ * A new day must be today or later, and one the crew marked itself free for with that time not taken by
+ * another job; a day this job already holds unchanged is kept as it is. Every day that cannot be booked is
+ * listed together. Once the crew and dates are locked they have to be released first.
  */
-export const lockSchedule = async (opportunityId, body = {}, actor) => {
+export const offerDates = async (opportunityId, body = {}, actor) => {
     const opportunity = await loadJobOpportunity(opportunityId, actor);
     const bookings = Array.isArray(body.bookings) ? body.bookings : [];
     if (!bookings.length) throw httpError(400, "Book at least one crew day", [{ field: "bookings", message: "Book at least one crew day." }]);
@@ -330,9 +268,11 @@ export const lockSchedule = async (opportunityId, body = {}, actor) => {
     if (daysBetween(start, end) > 120) throw httpError(400, "The install window can be at most 120 days");
     const crewIds = [...new Set(wanted.map((w) => w.crewId))];
     const today = await todayFor(opportunity.businessUnitId);
+    const at = new Date().toISOString();
     const row = await sequelize.transaction(async (transaction) => {
         const current = await rowFor(opportunity, { transaction, lock: true });
         const record = { ...EMPTY_RECORD, ...current.record, tasks: { ...(current.record.tasks ?? {}) } };
+        if (record.tasks.lock_crew?.lockedAt) throw httpError(409, "The crew and dates are locked. Release the crew first to offer different dates.");
         const held = new Map((await CrewBooking.findAll({ where: { opportunityId: opportunity.id }, transaction })).map((r) => [`${r.crewId}:${r.day}`, r.part]));
         const fresh = wanted.filter((w) => held.get(`${w.crewId}:${w.day}`) !== w.part);
         // The crews are locked while their days are checked and booked, so two jobs cannot take the same time.
@@ -345,10 +285,6 @@ export const lockSchedule = async (opportunityId, body = {}, actor) => {
         }
         const passed = [...new Set(fresh.filter((w) => w.day < today).map((w) => w.day))].sort();
         if (passed.length) throw httpError(400, `Those days have passed: ${passed.join(", ")}`);
-        const canDo = new Set(availabilityOf(record.tasks.customer_slots).map((s) => s.date));
-        if (fresh.length && !canDo.size) throw httpError(409, "Record the dates the customer can do first (Customer dates)");
-        const outside = [...new Set(fresh.filter((w) => !canDo.has(w.day)).map((w) => w.day))].sort();
-        if (outside.length) throw httpError(409, `The customer has not said they can do ${outside.join(", ")}`, outside.map((d) => ({ field: "bookings", message: `The customer cannot do ${d}.` })));
         // This job's earlier days go first, so changing the plan never clashes with itself.
         await CrewBooking.destroy({ where: { opportunityId: opportunity.id }, transaction });
         // Each new day must be one the crew marked itself free for, and no other job may hold that time.
@@ -369,18 +305,48 @@ export const lockSchedule = async (opportunityId, body = {}, actor) => {
         }
         if (clashes.length) throw httpError(409, `Those days are not free: ${clashes.join("; ")}`, clashes.map((m) => ({ field: "bookings", message: m })));
         await CrewBooking.bulkCreate(wanted.map((w) => ({ ...w, opportunityId: opportunity.id, updatedById: actor?.id ?? null })), { transaction });
+        for (const key of ["electricalContractor", "civilContractor"]) if (body[key] !== undefined) record[key] = oneLine(body[key], 200);
+        // The new offer replaces any standing one, and the step needs the customer's answer again.
+        const task = record.tasks.customer_slots ?? {};
+        const offer = newOffer({ id: offerId(), days: daysOfBookings(wanted), crews: crewIds.map((id) => byId.get(id).name), by: actor?.name, byId: actor?.id, at });
+        record.tasks.customer_slots = { ...task, offers: addOffer(task.offers, offer, at), done: false, doneAt: undefined, doneBy: undefined };
+        await saveRecord(current, record, actor, transaction);
+        return current;
+    });
+    await recordSystemEvent(opportunity, `Install dates offered to the customer - ${start} to ${end}, ${wanted.length} crew day${wanted.length === 1 ? "" : "s"} held`, actor).catch(() => {});
+    return present(row, opportunity);
+};
+
+/**
+ * Locks the crew and dates in once the customer has accepted them: the install window runs from the first
+ * held day to the last. The days were checked when they were offered, and have been held since.
+ */
+export const lockSchedule = async (opportunityId, actor) => {
+    const opportunity = await loadJobOpportunity(opportunityId, actor);
+    let start = "";
+    let end = "";
+    let count = 0;
+    const row = await sequelize.transaction(async (transaction) => {
+        const current = await rowFor(opportunity, { transaction, lock: true });
+        const record = { ...EMPTY_RECORD, ...current.record, tasks: { ...(current.record.tasks ?? {}) } };
+        const held = await CrewBooking.findAll({ where: { opportunityId: opportunity.id }, attributes: ["day"], raw: true, transaction });
+        const problem = lockProblem(currentOffer(record.tasks.customer_slots), held.length);
+        if (problem) throw httpError(409, problem);
+        const days = held.map((h) => h.day).sort();
+        start = days[0];
+        end = days[days.length - 1];
+        count = held.length;
         record.installWindowStart = start;
         record.installWindowEnd = end;
-        for (const key of ["electricalContractor", "civilContractor"]) if (body[key] !== undefined) record[key] = oneLine(body[key], 200);
         record.tasks.lock_crew = { ...(record.tasks.lock_crew ?? {}), lockedAt: new Date().toISOString(), lockedBy: actor?.name ?? "" };
         await saveRecord(current, record, actor, transaction);
         return current;
     });
-    await recordSystemEvent(opportunity, `Crew and dates locked - ${start} to ${end}, ${wanted.length} crew day${wanted.length === 1 ? "" : "s"}`, actor).catch(() => {});
+    await recordSystemEvent(opportunity, `Crew and dates locked - ${start} to ${end}, ${count} crew day${count === 1 ? "" : "s"}`, actor).catch(() => {});
     return present(row, opportunity);
 };
 
-/** Frees the crew's days held for this job, and clears the lock and the install window. */
+/** Frees the crew's days held for this job, withdraws the offer to the customer, and clears the lock and the install window. */
 export const releaseSchedule = async (opportunityId, actor) => {
     const opportunity = await loadJobOpportunity(opportunityId, actor);
     const row = await sequelize.transaction(async (transaction) => {
@@ -390,6 +356,9 @@ export const releaseSchedule = async (opportunityId, actor) => {
         record.installWindowStart = "";
         record.installWindowEnd = "";
         if (record.tasks.lock_crew) record.tasks.lock_crew = { done: false, ...Object.fromEntries(Object.entries(record.tasks.lock_crew).filter(([k]) => !["lockedAt", "lockedBy", "done", "doneAt", "doneBy"].includes(k))) };
+        // What was offered is off the table: the customer has to be offered dates again.
+        const task = record.tasks.customer_slots;
+        if (task) record.tasks.customer_slots = { ...task, offers: withdrawStanding(task.offers, new Date().toISOString(), "released"), done: false, doneAt: undefined, doneBy: undefined };
         await saveRecord(current, record, actor, transaction);
         return current;
     });

@@ -13,6 +13,7 @@ import db from "../../../models/index.js";
 import { parseId } from "../../../utils/ids.js";
 import { signDownloadToken } from "../../../utils/jwt.js";
 import storage from "../../../utils/storage.js";
+import logger from "../../../utils/logger.js";
 import { isStageNumber, LAST_STAGE } from "./stageAccess.js";
 
 const { Opportunity, Document, User } = db;
@@ -310,6 +311,33 @@ export const removeDocument = async (id, docId) => {
         }
     }
     await doc.destroy();
+};
+
+/**
+ * Deletes documents of one job, only those uploaded under `category`, inside `transaction`
+ * → the keys of their stored files, for removeStoredFiles once the transaction has committed.
+ */
+export const destroyDocuments = async (opportunityId, ids, { category, transaction = null } = {}) => {
+    if (!ids.length) return [];
+    const docs = await Document.findAll({ where: { id: ids, opportunityId, ...(category ? { category } : {}) }, attributes: ["id", "url"], transaction });
+    if (!docs.length) return [];
+    await Document.destroy({ where: { id: docs.map((d) => d.id) }, transaction });
+    return docs.map((d) => d.url).filter((key) => key && !/^https?:\/\//.test(key));
+};
+
+/** Deletes stored files by key. One that cannot be deleted is logged and the rest still go → how many were deleted. */
+export const removeStoredFiles = async (keys) => {
+    let removed = 0;
+    for (const key of keys) {
+        try {
+            await storage.remove(key);
+            removed += 1;
+        } catch (err) {
+            if (err.status === 400) continue; // a stored path that fails validation can't point at a real file
+            logger.warn(`Could not delete the stored file ${key}: ${err.message}`);
+        }
+    }
+    return removed;
 };
 
 /** Opens a document's stored file for sending: { doc, file: { body (stream), size } }. */

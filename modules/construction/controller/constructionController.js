@@ -1,4 +1,4 @@
-import { getConstruction, saveConstruction, lockSchedule, releaseSchedule } from "../service/constructionService.js";
+import { getConstruction, saveConstruction, offerDates, lockSchedule, releaseSchedule } from "../service/constructionService.js";
 import * as customerDates from "../service/customerDatesService.js";
 import { pipeline } from "node:stream/promises";
 import * as crewForms from "../service/crewFormService.js";
@@ -9,12 +9,13 @@ import { successResponse } from "../../../utils/apiResponse.js";
 
 export const getOne = asyncHandler(async (req, res) => successResponse(res, { data: await getConstruction(req.params.opportunityId, req.user) }));
 export const save = asyncHandler(async (req, res) => successResponse(res, { data: await saveConstruction(req.params.opportunityId, req.body, req.user) }));
-export const slots = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.changeCustomerDates(req.params.opportunityId, req.body, req.user) }));
+export const offer = asyncHandler(async (req, res) => successResponse(res, { data: await offerDates(req.params.opportunityId, req.body, req.user) }));
+export const answer = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.recordDatesAnswer(req.params.opportunityId, req.body, req.user) }));
 export const shareSlots = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.shareCustomerDates(req.params.opportunityId, req.body, req.user) }));
 export const slotsLink = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.customerDatesLink(req.params.opportunityId, req.user) }));
 export const publicDates = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.getPublicCustomerDates(req.params.token) }));
 export const submitDates = asyncHandler(async (req, res) => successResponse(res, { data: await customerDates.submitPublicCustomerDates(req.params.token, req.body) }));
-export const lock = asyncHandler(async (req, res) => successResponse(res, { data: await lockSchedule(req.params.opportunityId, req.body, req.user) }));
+export const lock = asyncHandler(async (req, res) => successResponse(res, { data: await lockSchedule(req.params.opportunityId, req.user) }));
 export const release = asyncHandler(async (req, res) => successResponse(res, { data: await releaseSchedule(req.params.opportunityId, req.user) }));
 
 // ---- Pre-start pack ----

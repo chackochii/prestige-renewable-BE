@@ -1125,8 +1125,8 @@ export const reopenApprovals = async (id, payload = {}, actor) => {
         approvalReopened: stamp(actor, { reason, fromStage }),
         approvalSent: null,
     });
-    // The job's own orders, and the Inventory drafts covering it (sent ones have gone; drafts wait for a review).
-    const orders = (await purchaseOrdersForJobs([opportunity.id])).filter((po) => po.source !== "inventory" || po.status === "draft");
+    // The job's own orders, and the Inventory orders covering it not yet sent as a purchase order (sent ones have gone; the rest wait for a review).
+    const orders = (await purchaseOrdersForJobs([opportunity.id])).filter((po) => po.source !== "inventory" || ["draft", "quote_requested", "quote_received"].includes(po.status));
     const flag = { reason: `Approvals reopened${actor?.name ? ` by ${actor.name}` : ""}: ${reason}`.slice(0, 2000), at: now.toISOString(), by: actor?.name ?? null };
     for (const po of orders) await po.update({ reviewFlag: flag });
     await recordSystemEvent(

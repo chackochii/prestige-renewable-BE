@@ -29,6 +29,8 @@ export const NOTIFICATION_EVENTS = {
     "construction.prestart.crew_approved": { label: "The crew approved part of the pre-start pack", priority: "medium" },
     "construction.crewform.submitted": { label: "The crew submitted their install form", priority: "medium" },
     "construction.dates.picked": { label: "The customer chose their available dates", priority: "medium" },
+    "construction.dates.accepted": { label: "The customer accepted the install dates", priority: "medium" },
+    "construction.dates.rejected": { label: "The customer rejected the install dates", priority: "high" },
     "inventory.purchase_order.responded": { label: "Supplier accepted or rejected a purchase order", priority: "high" },
     "inventory.purchase_order.received": { label: "Materials arrived for a job", priority: "medium" },
     "inventory.stock_request": { label: "Product Allocation asked Inventory for stock", priority: "medium" },

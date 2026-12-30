@@ -2,8 +2,9 @@
 // they open with no sign-in, fill in from their phone and submit back. Three
 // tabs have one:
 //   onsite   - installation, labelling, commissioning, site clean-up: dates,
-//              notes, ticks and 10 photos each (the Green Deal photo check
-//              stays with the office)
+//              notes, ticks and 10 to 20 photos each (the Green Deal photo
+//              check stays with the office; once it is complete those photos
+//              can't be changed - photoRules.js)
 //   extras   - the extra materials used (each becomes a variation, priced by the
 //              office), their photos, and the bills
 //   warranty - serial numbers and warranty years of what was installed, and the
@@ -24,10 +25,10 @@ import { notify } from "../../notification/service/notificationService.js";
 import { addAttachment, getDocumentFile, removeDocument, extensionOf } from "../../opportunity/service/leadAttachmentService.js";
 import { recordSystemEvent } from "../../opportunity/service/leadWorkflowService.js";
 import { EMPTY_RECORD, loadJobOpportunity, present, rowFor, saveRecord } from "./constructionService.js";
+import { MAX_PHOTOS_PER_TASK, MIN_PHOTOS_PER_TASK, PHOTO_TASK_KEYS, lockedMessage } from "../photoRules.js";
 
 const { ConstructionJob, Opportunity, ProcurementJob, BusinessUnit, Crew, sequelize } = db;
 
-export const PHOTOS_PER_TASK = 10;
 const LINK_DAYS = 60;
 const MAX_LOG = 20;
 const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "gif", "webp", "heic", "bmp"]);
@@ -56,10 +57,7 @@ const MAX_BILLS = 20;
 const MAX_CREW_EXTRAS = 30;
 const MAX_SERIAL_ROWS = 60;
 const BILL_EXTENSIONS = new Set(["pdf", "jpg", "jpeg", "png", "gif", "webp", "heic", "bmp"]);
-const ten = { min: PHOTOS_PER_TASK, max: PHOTOS_PER_TASK };
-
-// The tasks that hold photos, for telling a photo already on the job from a new one.
-const PHOTO_TASK_KEYS = ["installation", "labelling", "commissioning", "cleanup", "extra_materials"];
+const TASK_PHOTOS = { min: MIN_PHOTOS_PER_TASK, max: MAX_PHOTOS_PER_TASK }; // at least 10, up to 20
 
 // The forms the crew can be sent, by construction tab. A section is one task of the tab.
 export const CREW_FORMS = {
@@ -67,10 +65,10 @@ export const CREW_FORMS = {
         title: "Install & commission",
         taskKey: "crew_form_onsite",
         sections: [
-            { key: "installation", label: "Installation", description: "Record when the install started and finished.", dates: true, photos: ten },
-            { key: "labelling", label: "Labelling", description: "Labels and signage the installation standard calls for.", items: LABELLING_ITEMS, photos: ten },
-            { key: "commissioning", label: "Commissioning", description: "Test, energise and hand over.", items: COMMISSIONING_ITEMS, photos: ten },
-            { key: "cleanup", label: "Site clean-up", description: "Leave the site as you found it.", items: CLEANUP_ITEMS, photos: ten },
+            { key: "installation", label: "Installation", description: "Record when the install started and finished.", dates: true, photos: TASK_PHOTOS },
+            { key: "labelling", label: "Labelling", description: "Labels and signage the installation standard calls for.", items: LABELLING_ITEMS, photos: TASK_PHOTOS },
+            { key: "commissioning", label: "Commissioning", description: "Test, energise and hand over.", items: COMMISSIONING_ITEMS, photos: TASK_PHOTOS },
+            { key: "cleanup", label: "Site clean-up", description: "Leave the site as you found it.", items: CLEANUP_ITEMS, photos: TASK_PHOTOS },
         ],
     },
     extras: {
@@ -82,7 +80,7 @@ export const CREW_FORMS = {
                 label: "Extra materials",
                 description: "Anything used beyond the accepted quote. List what you used, add photos of it and upload the bills. The office prices each one for the customer.",
                 extras: true,
-                photos: { min: 1, max: PHOTOS_PER_TASK },
+                photos: { min: 1, max: MAX_PHOTOS_PER_TASK },
                 bills: { min: 1, max: MAX_BILLS },
             },
         ],
@@ -139,6 +137,12 @@ const dayOk = (v) => {
 
 const clean = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+/** What a section short of photos is asked for (the crew form page words it the same way). */
+const photoNeed = (rule, missing) => {
+    if (rule.min === rule.max) return `Add ${plural(missing, "more photo")} (${rule.min} needed).`;
+    if (rule.min === 1) return "Add at least 1 photo.";
+    return `Add ${plural(missing, "more photo")} (at least ${rule.min} needed).`;
+};
 
 // ---- what each section still needs (the same rules the office's Mark complete uses) ----
 
@@ -155,7 +159,7 @@ const problemsOf = (section, task = {}, record = {}) => {
     if (section.extras && !noExtras && !(record.variations ?? []).length) problems.push("List the extras used, or tick that none were needed.");
     if (section.photos && !noExtras) {
         const missing = section.photos.min - (task.photos ?? []).length;
-        if (missing > 0) problems.push(section.photos.min === section.photos.max ? `Add ${plural(missing, "more photo")} (${section.photos.min} needed).` : `Add at least ${plural(section.photos.min, "photo")}.`);
+        if (missing > 0) problems.push(photoNeed(section.photos, missing));
     }
     if (section.bills && !noExtras && (task.bills ?? []).length < section.bills.min) problems.push("Upload the bill for the extra materials.");
     if (section.serials && !task.noSerials && !(task.serials ?? []).some((r) => clean(r.serial, 120))) problems.push("Add the serial numbers, or tick that none apply.");
@@ -270,7 +274,7 @@ const presentPublic = async ({ row, opportunity, form, config }) => {
         crewName: form.crewName || null,
         customer: opportunity.customerTradingName || opportunity.customerLegalName || "",
         site: [opportunity.siteLine1, [opportunity.siteSuburb, opportunity.siteState, opportunity.sitePostcode].filter(Boolean).join(" ")].filter(Boolean).join(", "),
-        photosNeeded: PHOTOS_PER_TASK,
+        photosNeeded: MIN_PHOTOS_PER_TASK,
         sections: config.sections.map((s) => {
             const t = tasks[s.key] ?? {};
             return {
@@ -278,6 +282,7 @@ const presentPublic = async ({ row, opportunity, form, config }) => {
                 label: s.label,
                 description: s.description,
                 locked: Boolean(t.done), // the office has already completed it
+                photosLocked: lockedMessage(tasks, s.key) || null, // the office has finished the Green Deal photo check
                 dates: s.dates ? { startedOn: t.startedOn ?? "", finishedOn: t.finishedOn ?? "", notes: t.notes ?? "" } : null,
                 items: s.items ? s.items.map((i) => ({ key: i.key, label: i.label, ticked: Boolean(t.checked?.[i.key]) })) : null,
                 photoRule: s.photos ?? null,
@@ -463,6 +468,7 @@ export const uploadPublicCrewFile = async (token, file, sectionKey, kindName = "
     const tasks = found.row.record.tasks ?? {};
     const check = (task) => {
         if (task.done) throw httpError(409, `${section.label} has already been completed by the office`);
+        if (kindName === "photo" && lockedMessage(tasks, section.key)) throw httpError(409, lockedMessage(tasks, section.key));
         if (section.extras && task.none) throw httpError(409, "You said no extra materials were needed - untick that first");
         const list = task[kind.list] ?? [];
         if (list.length >= rule.max) throw httpError(409, `${section.label} already has ${rule.max} ${kind.what}s - that is all it takes`);
@@ -474,6 +480,7 @@ export const uploadPublicCrewFile = async (token, file, sectionKey, kindName = "
     try {
         return await withOpenForm(found, (record, form) => {
             const task = openTask(section, record);
+            if (kindName === "photo" && lockedMessage(record.tasks, section.key)) throw httpError(409, lockedMessage(record.tasks, section.key));
             if (section.extras && task.none) throw httpError(409, "You said no extra materials were needed - untick that first");
             const list = task[kind.list] ?? [];
             if (list.length >= rule.max) throw httpError(409, `${section.label} already has ${rule.max} ${kind.what}s - that is all it takes`);
@@ -500,6 +507,7 @@ export const removePublicCrewFile = async (token, fileId, kindName = "photo") =>
         const section = found.config.sections.find((s) => (record.tasks[s.key]?.[kind.list] ?? []).some((p) => p.id === id));
         if (!section) throw httpError(404, `${kind.what[0].toUpperCase()}${kind.what.slice(1)} not found`);
         const task = openTask(section, record);
+        if (kindName === "photo" && lockedMessage(record.tasks, section.key)) throw httpError(409, lockedMessage(record.tasks, section.key));
         const entry = task[kind.list].find((p) => p.id === id);
         if (entry.source !== "crew" || entry.valid) throw httpError(409, `The office has already taken this ${kind.what} - ask them to remove it`);
         record.tasks[section.key] = { ...task, [kind.list]: task[kind.list].filter((p) => p.id !== id) };

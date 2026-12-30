@@ -1,6 +1,10 @@
 // A purchase order: drafted, sent to the supplier once it may be, then
 // confirmed, scheduled for delivery and received.
 //
+// An Inventory order starts as a quote request: draft -> quote_requested (the
+// supplier is asked for their prices) -> quote_received (their prices typed in,
+// their quote file kept) -> approved -> sent (the priced order) -> confirmed ...
+//
 //  - source "inventory" (Dec 2026 on): raised from Inventory → To order. One
 //    order can cover several jobs and restock; `lines` are product lines
 //    [{ lineId, productId, name, brand, unit, quantity, unitCost, receivedQty,
@@ -9,7 +13,7 @@
 //    or straight to a job's site (deliveryOpportunityId).
 //  - source "job" (before): raised on one job (opportunityId); `lines` are the
 //    keys of the BOQ lines it covers (procurement_jobs.boq).
-export const PURCHASE_ORDER_STATUSES = ["draft", "sent", "confirmed", "scheduled", "delivered", "rejected"];
+export const PURCHASE_ORDER_STATUSES = ["draft", "quote_requested", "quote_received", "sent", "confirmed", "scheduled", "delivered", "rejected"];
 
 export default (sequelize, DataTypes) => {
     const PurchaseOrder = sequelize.define(
@@ -60,6 +64,13 @@ export default (sequelize, DataTypes) => {
             // { reason, at, by } — raised before the job's approvals were
             // reopened: held (not sent) until someone marks it reviewed.
             reviewFlag: { type: DataTypes.JSONB },
+            // The quote request: when the supplier was asked for prices, and when their quote was recorded and by whom.
+            quoteRequestedAt: { type: DataTypes.DATE },
+            quotedAt: { type: DataTypes.DATE },
+            quotedById: { type: DataTypes.INTEGER, allowNull: true },
+            supplierQuoteRef: { type: DataTypes.STRING(60) }, // the supplier's own quote number
+            // The supplier's quote file: { key, name, size, mime, uploadedAt, uploadedById, uploadedBy }.
+            supplierQuote: { type: DataTypes.JSONB },
         },
         { tableName: "purchase_orders" }
     );
@@ -69,6 +80,7 @@ export default (sequelize, DataTypes) => {
         PurchaseOrder.belongsTo(db.User, { foreignKey: "confirmingUserId", as: "confirmingUser" });
         PurchaseOrder.belongsTo(db.User, { foreignKey: "createdById", as: "createdBy" });
         PurchaseOrder.belongsTo(db.User, { foreignKey: "approvedById", as: "approvedBy" });
+        PurchaseOrder.belongsTo(db.User, { foreignKey: "quotedById", as: "quotedBy" });
         PurchaseOrder.belongsTo(db.BusinessUnit, { foreignKey: "businessUnitId", as: "businessUnit" });
         PurchaseOrder.belongsTo(db.Supplier, { foreignKey: "supplierId", as: "supplierRecord" });
         PurchaseOrder.belongsTo(db.Warehouse, { foreignKey: "warehouseId", as: "warehouse" });

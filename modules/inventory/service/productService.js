@@ -12,7 +12,7 @@ import { assertUnitAccess } from "../../../utils/unitScope.js";
 import { userHasPermission } from "../../role/service/roleService.js";
 import { createEquipment, deleteEquipment, getEquipment, listEquipment, pricingOf, updateEquipment } from "../../equipment/service/equipmentService.js";
 import { UNSTOCKED_KINDS, httpError, isServiceProduct, optionalQty, productLabel, q3, stockUnitOf } from "./shared.js";
-import { unitStockTotals } from "./jobStockService.js";
+import { OPEN_PO_STATUSES, unitStockTotals } from "./jobStockService.js";
 import { receiveStock } from "./stockService.js";
 
 const { Equipment, EquipmentCategory, EquipmentSupplierPrice, Supplier, StockLevel, StockMovement, StockReservation, SerialNumber, Warehouse, Opportunity } = db;
@@ -273,8 +273,8 @@ export const inventorySummary = async (query = {}, actor, { showCost = false } =
     const [products, pendingWriteOffs, openOrders, awaitingApproval] = await Promise.all([
         Equipment.count({ where: { isActive: true } }),
         StockMovement.count({ where: { businessUnitId, kind: "write_off", status: "pending" } }),
-        db.PurchaseOrder.count({ where: { businessUnitId, status: { [Op.in]: ["draft", "sent", "confirmed", "scheduled"] } } }),
-        db.PurchaseOrder.count({ where: { businessUnitId, source: "inventory", status: "draft", approvedAt: null } }),
+        db.PurchaseOrder.count({ where: { businessUnitId, status: { [Op.in]: OPEN_PO_STATUSES } } }),
+        db.PurchaseOrder.count({ where: { businessUnitId, source: "inventory", status: "quote_received", approvedAt: null } }),
     ]);
     let stockValue;
     if (totals.size) {
